@@ -248,6 +248,9 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) reveal_navigation_workspace: &'a mut bool,
     pub(super) dragged_workspace_id: Option<&'a str>,
     pub(super) workspace_drop_indicator_row: Option<u16>,
+    /// The active endpoint's polled list section, if it has one.
+    pub(super) list_section: Option<&'a crate::protocol::endpoint::ListSectionView>,
+    pub(super) list_ui: &'a mut super::list_section::ListSectionUi,
 }
 
 pub(super) fn render_shell(
@@ -326,6 +329,8 @@ pub(super) fn render_shell(
         hits.sidebar_section_divider = Rect::default();
         hits.workspace_scrollbar = Rect::default();
         hits.agent_scrollbar = Rect::default();
+        hits.list_section = Default::default();
+        hits.sidebar_sections = Rect::default();
         hits.agent_sort_toggle = Rect::default();
         hits.new_workspace = Rect::default();
         hits.machines.clear();

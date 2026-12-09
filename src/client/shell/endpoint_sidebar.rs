@@ -249,10 +249,13 @@ pub(super) fn render_expanded(
     } else {
         Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
     };
+    let list_carve = super::list_section::carve(state.list_section, state.list_ui, area);
+    let sections_area = list_carve.map_or(area, |carve| carve.sections);
+    hits.sidebar_sections = sections_area;
     let (workspace_area, detail_area) =
-        crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
+        crate::ui::expanded_sidebar_sections(sections_area, state.sidebar_section_split);
     hits.sidebar_section_divider =
-        crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
+        crate::ui::sidebar_section_divider_rect(sections_area, state.sidebar_section_split);
     put_text(
         buffer,
         workspace_area.x,
@@ -563,6 +566,16 @@ pub(super) fn render_expanded(
         state.agent_scroll,
         hits,
     );
+    if let (Some(carve), Some(view)) = (list_carve, state.list_section) {
+        super::list_section::render(
+            buffer,
+            &carve,
+            view,
+            state.list_ui,
+            palette,
+            &mut hits.list_section,
+        );
+    }
     hits.sidebar_toggle = Rect::new(
         area.right().saturating_sub(2),
         area.bottom().saturating_sub(1),

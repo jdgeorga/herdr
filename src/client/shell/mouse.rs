@@ -22,7 +22,12 @@ impl ClientShellState {
     }
 
     fn set_sidebar_section_from_row(&mut self, row: u16, outcome: &mut ClientShellInput) {
-        let divider = self.hits.sidebar_divider;
+        // The split is computed over the sidebar minus the list section.
+        let divider = if self.hits.sidebar_sections.height > 0 {
+            self.hits.sidebar_sections
+        } else {
+            self.hits.sidebar_divider
+        };
         if divider.height == 0 {
             return;
         }
@@ -1046,6 +1051,13 @@ impl ClientShellState {
                     }
                     return;
                 }
+                Some(ClientChromeDrag::ListScrollbar { grab_row_offset }) => {
+                    let grab_row_offset = *grab_row_offset;
+                    if self.drag_list_scrollbar(mouse.row, grab_row_offset) {
+                        outcome.repaint = true;
+                    }
+                    return;
+                }
                 Some(ClientChromeDrag::AgentScrollbar { grab_row_offset }) => {
                     if let Some(metrics) = self.hits.agent_scroll_metrics {
                         let offset = crate::ui::scrollbar_offset_from_drag_row(
@@ -1362,6 +1374,7 @@ impl ClientShellState {
                     }
                     ClientChromeDrag::WorkspaceScrollbar { .. }
                     | ClientChromeDrag::AgentScrollbar { .. }
+                    | ClientChromeDrag::ListScrollbar { .. }
                     | ClientChromeDrag::HelpScrollbar { .. }
                     | ClientChromeDrag::NavigatorScrollbar { .. }
                     | ClientChromeDrag::ProductAnnouncementScrollbar { .. }
@@ -1724,6 +1737,9 @@ impl ClientShellState {
                     Some(ClientShellOverlay::ConfirmClose(_)) => {
                         self.accept_close_confirmation(outcome);
                     }
+                    Some(ClientShellOverlay::ListActionConfirm(_)) => {
+                        self.accept_list_action_confirmation(outcome);
+                    }
                     _ => {}
                 }
             } else if super::contains(self.hits.overlay_clear, point) {
@@ -1783,6 +1799,9 @@ impl ClientShellState {
 
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Right) => {
+                if self.handle_list_section_right_click(mouse, outcome) {
+                    return;
+                }
                 let pane_hit = self
                     .hits
                     .panes
@@ -1895,6 +1914,15 @@ impl ClientShellState {
                     outcome,
                 );
             }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                if super::contains(self.hits.list_section.rect, point) =>
+            {
+                self.handle_list_section_wheel(
+                    point,
+                    mouse.kind == MouseEventKind::ScrollUp,
+                    outcome,
+                );
+            }
             MouseEventKind::ScrollUp if super::contains(self.hits.agent_body, point) => {
                 let next = self.agent_scroll.saturating_sub(1);
                 if next != self.agent_scroll {
@@ -1940,6 +1968,9 @@ impl ClientShellState {
                 self.workspace_press = None;
                 self.tab_press = None;
                 self.chrome_drag = None;
+                if self.handle_list_section_left_click(mouse, outcome) {
+                    return;
+                }
                 // The toggle is painted over the agent scrollbar's last cell.
                 if super::contains(self.hits.sidebar_toggle, point) {
                     self.sidebar_collapsed = !self.sidebar_collapsed;

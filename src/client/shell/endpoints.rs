@@ -9,6 +9,13 @@ pub(crate) struct ClientEndpointAgentViewProjection {
 }
 
 #[derive(Clone, Debug)]
+pub(super) struct ClientEndpointListSection {
+    generation: u64,
+    boot_id: String,
+    view: crate::protocol::endpoint::ListSectionView,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct ClientShellEndpoint {
     pub(crate) endpoint_id: ClientEndpointId,
     pub(crate) label: String,
@@ -22,6 +29,10 @@ pub(crate) struct ClientShellEndpoint {
     pending_agent_view_projection: Option<ClientEndpointAgentViewProjection>,
     pub(crate) agent_view_projection_supported: bool,
     pub(crate) methods: Option<HashSet<String>>,
+    /// The endpoint's polled list section and the connection generation that
+    /// produced it. `None` when the endpoint has none (disabled, or a server
+    /// without the projection).
+    pub(super) list_section: Option<ClientEndpointListSection>,
 }
 
 pub(super) struct MachineHit {
@@ -88,6 +99,7 @@ impl ClientShellState {
                 agent_view_projection_supported: previous
                     .is_some_and(|endpoint| endpoint.agent_view_projection_supported),
                 methods: previous.and_then(|endpoint| endpoint.methods.clone()),
+                list_section: previous.and_then(|endpoint| endpoint.list_section.clone()),
             });
         }
 
@@ -133,6 +145,7 @@ impl ClientShellState {
             endpoint.agent_view_projection = None;
             endpoint.pending_agent_view_projection = None;
             endpoint.agent_view_projection_supported = false;
+            endpoint.list_section = None;
         }
     }
 
@@ -337,6 +350,35 @@ impl ClientShellState {
                 .agent_presentation
                 .receive_completions(Some(generation), projection);
         }
+    }
+
+    /// Stores an endpoint's list-section projection; `None` clears the
+    /// section. The projection can arrive before its snapshot is installed, so
+    /// boot and connection generation are matched when the section is read.
+    pub(crate) fn set_endpoint_list_section(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        generation: u64,
+        projection: crate::protocol::endpoint::EndpointListSection,
+    ) {
+        let Some(endpoint) = self
+            .endpoints
+            .iter_mut()
+            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
+        else {
+            return;
+        };
+        endpoint.list_section = projection.section.map(|view| ClientEndpointListSection {
+            generation,
+            boot_id: projection.boot_id,
+            view,
+        });
+    }
+
+    pub(super) fn active_list_section(
+        &self,
+    ) -> Option<&crate::protocol::endpoint::ListSectionView> {
+        active_list_section_in(&self.endpoints, &self.active_endpoint_id)
     }
 
     pub(crate) fn set_endpoint_agent_view_projection_for_generation(
@@ -729,6 +771,28 @@ pub(super) fn endpoint_status_presentation(
     }
 }
 
+/// The active endpoint's list section, once it belongs to the connection and
+/// boot that produced the current snapshot. A free function so render code can
+/// borrow it next to mutable presentation state.
+pub(super) fn active_list_section_in<'a>(
+    endpoints: &'a [ClientShellEndpoint],
+    active: &ClientEndpointId,
+) -> Option<&'a crate::protocol::endpoint::ListSectionView> {
+    let endpoint = endpoints
+        .iter()
+        .find(|endpoint| &endpoint.endpoint_id == active)?;
+    let section = endpoint.list_section.as_ref()?;
+    let snapshot = endpoint.snapshot.as_deref()?;
+    if snapshot.boot_id != section.boot_id
+        || endpoint
+            .snapshot_generation
+            .is_some_and(|generation| generation != section.generation)
+    {
+        return None;
+    }
+    Some(&section.view)
+}
+
 pub(super) fn local_endpoint() -> ClientShellEndpoint {
     ClientShellEndpoint {
         endpoint_id: ClientEndpointId::Local,
@@ -742,5 +806,6 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
         pending_agent_view_projection: None,
         agent_view_projection_supported: false,
         methods: None,
+        list_section: None,
     }
 }

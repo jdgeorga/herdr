@@ -77,6 +77,11 @@ impl ClientShellState {
             reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
+            list_section: super::endpoints::active_list_section_in(
+                &self.endpoints,
+                &self.active_endpoint_id,
+            ),
+            list_ui: &mut self.list_ui,
         };
         if let Some(snapshot) = local_snapshot {
             render::render_sidebar(
@@ -233,6 +238,15 @@ impl ClientShellState {
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
+                list_section: if self.sidebar_collapsed {
+                    None
+                } else {
+                    super::endpoints::active_list_section_in(
+                        &self.endpoints,
+                        &self.active_endpoint_id,
+                    )
+                },
+                list_ui: &mut self.list_ui,
             },
         );
         self.hits.panes = surface

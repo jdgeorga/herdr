@@ -97,11 +97,14 @@ pub(super) struct ShellHitMap {
     pub(super) endpoint_agents: Vec<(Rect, ClientEndpointId, String)>,
     pub(super) agent_body: Rect,
     pub(super) agent_scrollbar: Rect,
+    pub(super) list_section: super::list_section::ListSectionHits,
     pub(super) agent_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) agent_max_scroll: usize,
     pub(super) agent_sort_toggle: Rect,
     pub(super) sidebar_divider: Rect,
     pub(super) sidebar_section_divider: Rect,
+    /// The area the Spaces/Agents split is computed over: the sidebar minus the list section.
+    pub(super) sidebar_sections: Rect,
     pub(super) sidebar_toggle: Rect,
     pub(super) new_workspace: Rect,
     pub(super) new_tab: Rect,
@@ -195,6 +198,9 @@ pub(super) enum ClientChromeDrag {
     AgentScrollbar {
         grab_row_offset: u16,
     },
+    ListScrollbar {
+        grab_row_offset: u16,
+    },
     HelpScrollbar {
         grab_row_offset: u16,
     },
@@ -283,6 +289,7 @@ pub(super) enum ClientShellOverlayKind {
     ReleaseNotes,
     Rename,
     ConfirmClose,
+    ListActionConfirm,
     Help,
     Navigator,
     WorktreeCreate,
@@ -526,6 +533,9 @@ pub(super) enum ClientContextMenuAction {
     Zoom,
     ToggleRightClickPassthrough,
     ClosePane,
+    /// Run the list-section action at this index of the menu target's actions.
+    ListAction(usize),
+    ListCopyRowId,
 }
 
 #[derive(Debug)]
@@ -549,6 +559,12 @@ pub(super) enum ClientContextMenuTarget {
         has_manual_label: bool,
         right_click_passthrough: bool,
     },
+    /// A list-section row. `actions` are the configured actions the row
+    /// authorizes, as `(action id, label)` in menu order.
+    ListRow {
+        row_id: String,
+        actions: Vec<(String, String)>,
+    },
 }
 
 #[derive(Debug)]
@@ -560,7 +576,7 @@ pub(super) struct ClientContextMenuOverlay {
 }
 
 pub(super) struct ClientContextMenuItem {
-    pub(super) label: &'static str,
+    pub(super) label: std::borrow::Cow<'static, str>,
     pub(super) action: ClientContextMenuAction,
 }
 
@@ -580,6 +596,15 @@ pub(super) struct ClientConfirmCloseOverlay {
     pub(super) detail: String,
 }
 
+/// A prepared list-section action waiting for Enter. The server froze argv
+/// and cwd at prepare time; `token` runs exactly that.
+#[derive(Debug)]
+pub(super) struct ClientListActionConfirmOverlay {
+    pub(super) token: String,
+    pub(super) title: String,
+    pub(super) detail: String,
+}
+
 #[derive(Debug)]
 pub(super) enum ClientShellOverlay {
     Onboarding,
@@ -587,6 +612,7 @@ pub(super) enum ClientShellOverlay {
     ReleaseNotes(crate::app::state::ReleaseNotesState),
     Rename(ClientRenameOverlay),
     ConfirmClose(ClientConfirmCloseOverlay),
+    ListActionConfirm(ClientListActionConfirmOverlay),
     Help(ClientHelpOverlay),
     Navigator(ClientNavigatorOverlay),
     WorktreeCreate(ClientWorktreeCreateOverlay),
@@ -605,6 +631,7 @@ impl ClientShellOverlay {
             Self::ReleaseNotes(_) => ClientShellOverlayKind::ReleaseNotes,
             Self::Rename(_) => ClientShellOverlayKind::Rename,
             Self::ConfirmClose(_) => ClientShellOverlayKind::ConfirmClose,
+            Self::ListActionConfirm(_) => ClientShellOverlayKind::ListActionConfirm,
             Self::Help(_) => ClientShellOverlayKind::Help,
             Self::Navigator(_) => ClientShellOverlayKind::Navigator,
             Self::WorktreeCreate(_) => ClientShellOverlayKind::WorktreeCreate,
@@ -625,6 +652,8 @@ pub(super) enum PendingEndpointKind {
         id: String,
     },
     ReleaseNotesDismiss,
+    /// A `list_section.action.prepare` request; the result opens the confirmation or runs the action.
+    ListActionPrepare,
     PopupCommand,
     ReloadConfig,
     IntegrationList,
@@ -879,6 +908,7 @@ pub(crate) struct ClientShellState {
     pub(super) agent_panel_sort_manual: bool,
     pub(super) last_sidebar_divider_click: Option<std::time::Instant>,
     pub(super) chrome_drag: Option<ClientChromeDrag>,
+    pub(super) list_ui: super::list_section::ListSectionUi,
     pub(super) workspace_press: Option<ClientWorkspacePress>,
     pub(super) tab_press: Option<ClientTabPress>,
     pub(super) collapsed_groups: HashSet<String>,
@@ -1053,6 +1083,10 @@ impl ClientShellState {
             agent_panel_sort_manual: preferences.agent_panel_sort.is_some(),
             last_sidebar_divider_click: None,
             chrome_drag: None,
+            list_ui: super::list_section::ListSectionUi {
+                collapsed: preferences.list_collapsed,
+                ..Default::default()
+            },
             workspace_press: None,
             tab_press: None,
             collapsed_groups: preferences.collapsed_groups.into_iter().collect(),

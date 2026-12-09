@@ -516,6 +516,28 @@ pub fn wait_for_client_shell_bootstrap(
     ))
 }
 
+/// Reads server messages until an `EndpointControl` of `kind` arrives and
+/// returns its data string, or `None` when the timeout elapses first.
+pub fn wait_for_endpoint_control(
+    stream: &mut UnixStream,
+    timeout: Duration,
+    kind: &str,
+) -> Result<Option<String>, String> {
+    stream
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if let Ok((SERVER_MESSAGE_ENDPOINT_CONTROL, payload)) = read_server_message(stream) {
+            let mut offset = 0;
+            if decode_string(&payload, &mut offset).as_deref() == Ok(kind) {
+                return decode_string(&payload, &mut offset).map(Some);
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub fn wait_for_disconnect(stream: &mut UnixStream, timeout: Duration) -> Result<bool, String> {
     stream.set_nonblocking(true).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + timeout;

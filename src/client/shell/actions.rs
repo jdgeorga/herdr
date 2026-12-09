@@ -614,6 +614,9 @@ impl ClientShellState {
                     }
                 };
             }
+            PendingEndpointKind::ListActionPrepare => {
+                return self.complete_list_action_prepare(result);
+            }
             PendingEndpointKind::PopupCommand => {
                 return match result {
                     Ok(_) => {

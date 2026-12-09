@@ -62,7 +62,10 @@ pub(crate) fn render_client_overlay(
             render_release_notes_overlay(b, v, &s.update_install_command, p)
         }
         ClientShellOverlay::Rename(v) => render_rename_overlay(b, v, p),
-        ClientShellOverlay::ConfirmClose(v) => render_confirm_close_overlay(b, v, p),
+        ClientShellOverlay::ConfirmClose(v) => render_confirm_overlay(b, &v.title, &v.detail, p),
+        ClientShellOverlay::ListActionConfirm(v) => {
+            render_confirm_overlay(b, &v.title, &v.detail, p)
+        }
         ClientShellOverlay::Help(v) => render_help_overlay(b, v, k, p),
         ClientShellOverlay::Navigator(v) => {
             render_navigator_overlay(b, v, endpoints, active_endpoint_id, p)
@@ -171,7 +174,7 @@ pub(crate) fn render_context_menu(
     let screen = buffer.area;
     let max_item_width = items
         .iter()
-        .map(|item| display_width(item.label))
+        .map(|item| display_width(&item.label))
         .max()
         .unwrap_or(0);
     let width = max_item_width
@@ -208,7 +211,7 @@ pub(crate) fn render_context_menu(
             Style::default().fg(palette.text).bg(palette.panel_bg)
         };
         buffer.set_style(row, style);
-        put_text(buffer, row.x, row.y, row.width, item.label, style);
+        put_text(buffer, row.x, row.y, row.width, &item.label, style);
         rows.push((row, index));
     }
     Some(OverlayRender {
@@ -1247,9 +1250,10 @@ fn render_help_overlay(
         ..OverlayRender::default()
     })
 }
-fn render_confirm_close_overlay(
+fn render_confirm_overlay(
     b: &mut Buffer,
-    c: &ClientConfirmCloseOverlay,
+    title: &str,
+    detail: &str,
     p: &Palette,
 ) -> Option<OverlayRender> {
     let q = popup(b.area, 64, 6)?;
@@ -1259,7 +1263,7 @@ fn render_confirm_close_overlay(
         i.x,
         i.y,
         i.width,
-        &format!(" {}", c.title),
+        &format!(" {}", title),
         Style::default()
             .fg(p.red)
             .bg(p.panel_bg)
@@ -1270,7 +1274,7 @@ fn render_confirm_close_overlay(
         i.x,
         i.y + 1,
         i.width,
-        &format!(" {}", c.detail),
+        &format!(" {}", detail),
         Style::default().fg(p.text).bg(p.panel_bg),
     );
     let rs = row(i, &[13, 12], 2, 3);

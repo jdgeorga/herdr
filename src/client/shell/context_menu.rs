@@ -4,8 +4,23 @@ impl ClientContextMenuOverlay {
     pub(super) fn items(&self) -> Vec<ClientContextMenuItem> {
         use ClientContextMenuAction as Action;
 
-        let item = |label, action| ClientContextMenuItem { label, action };
+        let item = |label: &'static str, action| ClientContextMenuItem {
+            label: label.into(),
+            action,
+        };
         match &self.target {
+            ClientContextMenuTarget::ListRow { actions, .. } => {
+                let mut items = actions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (_, label))| ClientContextMenuItem {
+                        label: label.clone().into(),
+                        action: Action::ListAction(index),
+                    })
+                    .collect::<Vec<_>>();
+                items.push(item("Copy job ID", Action::ListCopyRowId));
+                items
+            }
             ClientContextMenuTarget::Workspace { is_git: false, .. } => {
                 vec![item("Rename", Action::Rename), item("Close", Action::Close)]
             }
@@ -201,6 +216,19 @@ impl ClientShellState {
                 tab_id,
                 workspace_id,
             } => self.activate_tab_context_action(tab_id, workspace_id, action, outcome),
+            ClientContextMenuTarget::ListRow { row_id, actions } => match action {
+                ClientContextMenuAction::ListAction(index) => {
+                    if let Some((action_id, _)) = actions.get(index) {
+                        self.request_list_action(action_id.clone(), row_id, outcome);
+                    }
+                }
+                ClientContextMenuAction::ListCopyRowId => {
+                    outcome
+                        .actions
+                        .push(ClientShellAction::ClipboardWrite(row_id.into_bytes()));
+                }
+                _ => {}
+            },
             ClientContextMenuTarget::Pane {
                 pane_id,
                 workspace_id,

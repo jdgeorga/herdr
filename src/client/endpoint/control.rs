@@ -10,6 +10,7 @@ pub(crate) enum EndpointControlMessage {
     HealthPong,
     AgentViewProjection(DecodedAgentViewProjection),
     AgentCompletions(crate::protocol::endpoint::EndpointAgentCompletions),
+    ListSection(crate::protocol::endpoint::EndpointListSection),
     Snapshot(Box<crate::protocol::ClientShellSnapshot>),
     Ignored,
 }
@@ -24,6 +25,11 @@ pub(crate) fn decode_endpoint_control(
     if kind == crate::protocol::endpoint::AGENT_COMPLETIONS_KIND {
         return Ok(serde_json::from_str(data)
             .map(EndpointControlMessage::AgentCompletions)
+            .unwrap_or(EndpointControlMessage::Ignored));
+    }
+    if kind == crate::protocol::endpoint::LIST_SECTION_KIND {
+        return Ok(serde_json::from_str(data)
+            .map(EndpointControlMessage::ListSection)
             .unwrap_or(EndpointControlMessage::Ignored));
     }
     if kind == crate::protocol::endpoint::AGENT_VIEW_PROJECTION_KIND {
@@ -74,6 +80,58 @@ pub(crate) fn protocol_failure_is_fatal(endpoint_id: &ClientEndpointId) -> bool 
 mod tests {
     use super::*;
     use crate::client::endpoint::ProfileId;
+
+    #[test]
+    fn list_section_projection_round_trips_and_tolerates_future_fields() {
+        let projection = crate::protocol::endpoint::EndpointListSection {
+            boot_id: "boot".into(),
+            revision: 3,
+            section: Some(crate::protocol::endpoint::ListSectionView {
+                title: Some("JOBS".into()),
+                summary: None,
+                mode: "live".into(),
+                modes: vec!["live".into()],
+                collapsed_default: true,
+                max_visible_rows: 12,
+                columns: Vec::new(),
+                styles: Default::default(),
+                stale: false,
+                last_success_label: None,
+                last_error: None,
+                groups: Vec::new(),
+                actions: Vec::new(),
+            }),
+        };
+        let crate::protocol::ServerMessage::EndpointControl { kind, data } =
+            crate::protocol::endpoint::list_section_message(&projection).unwrap()
+        else {
+            panic!("expected endpoint control");
+        };
+        let Ok(EndpointControlMessage::ListSection(decoded)) =
+            decode_endpoint_control(&kind, &data)
+        else {
+            panic!("expected list section");
+        };
+        assert_eq!(decoded, projection);
+
+        let mut value: serde_json::Value = serde_json::from_str(&data).unwrap();
+        value["section"]["future_field"] = serde_json::json!(1);
+        value["section"]["columns"] = serde_json::json!([{"width": null, "align": "diagonal"}]);
+        let Ok(EndpointControlMessage::ListSection(decoded)) =
+            decode_endpoint_control(&kind, &value.to_string())
+        else {
+            panic!("future fields must not reject the projection");
+        };
+        assert_eq!(
+            decoded.section.unwrap().columns[0].align,
+            crate::protocol::endpoint::ListSectionAlign::Unknown
+        );
+        // A malformed payload is ignored, not fatal.
+        assert!(matches!(
+            decode_endpoint_control(&kind, "{"),
+            Ok(EndpointControlMessage::Ignored)
+        ));
+    }
 
     #[test]
     fn unknown_optional_controls_are_ignored() {
