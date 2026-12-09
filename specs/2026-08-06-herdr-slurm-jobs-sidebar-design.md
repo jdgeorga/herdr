@@ -537,8 +537,8 @@ sourced for every build.
    `CARGO_TARGET_DIR` to pscratch; `$HOME` is at 73% of 40 GiB.
 2. **`build.rs` requires zig.** herdr vendors libghostty-vt and `build.rs:63-80`
    shells out to `zig build`, panicking with a bare `NotFound` if absent.
-   `vendor/libghostty-vt/build.zig.zon` requires >= 0.15.2 and there is no NERSC
-   module. Pinned 0.15.2 to `$PSCRATCH/tools`, with `ZIG_GLOBAL_CACHE_DIR` and
+   `vendor/libghostty-vt/build.zig.zon` requires >= 0.16.0 (was 0.15.2 until upstream v0.9.x) and there is no NERSC
+   module. Pinned 0.16.0 to `$PSCRATCH/tools`, with `ZIG_GLOBAL_CACHE_DIR` and
    `ZIG_LOCAL_CACHE_DIR` redirected off `$HOME`. Pinned rather than tracking
    latest because zig breaks builds across minor versions.
 
@@ -572,3 +572,19 @@ where possible; the `SidebarLayout` refactor is the unavoidable exception.
 - Top placement.
 - Any cluster other than Perlmutter.
 - Job submission.
+
+## Addendum: upstream v0.9.5 client-rendered architecture (2026-12-09)
+
+Upstream v0.9.5 (`207be3c7`) moved shell rendering and input out of the server and into the client. The sections above describe the original in-server design. This addendum records how each piece maps onto the new architecture. Config keys, the provider JSON protocol, substitution, validation and the SLURM provider are unchanged.
+
+**Server (headless) keeps** the poller (single flight, timeout, process-group kill, generation counter), notify-id dedup, action preparation and execution, and the persisted mode. Selection, scroll and collapse state moved to the client, so the server no longer clears a selection when a row disappears; the client drops a selection whose row is absent from the next projection.
+
+**Projection.** The server sends the section to each client shell as the companion control `endpoint.list-section.v1` (capability `list_section`), carrying title, summary, mode, modes, columns, resolved style colors, staleness, groups, rows and the actions allowed per row. Row `vars` (log paths, directories) never leave the server. The message uses the reliable control lane, not the coalescing state slot, and is re-sent only when the view changes. `None` means no section (disabled, no command, or no poll result yet).
+
+**Methods.** Client-to-server requests are admitted client-shell methods: `list_section.mode.set` (state-changing), and `list_section.action.prepare` / `list_section.action.run`. Prepare freezes argv and cwd server-side and returns an opaque token plus an optional confirmation prompt; run executes the frozen command. The client never sends argv.
+
+**Notifications.** Provider `notify` entries and action results are forwarded as `Custom` semantic notifications with no pane or workspace. Level styling is reduced to the title text.
+
+**Client presentation.** `src/client/shell/list_section.rs` owns the carve (rows taken from the bottom first; `H < 7` hides the section, a single row is header-only), rendering, hit testing, scrolling, row selection, group collapse, the right-click action menu and the confirm overlay. The collapsed/expanded default persists through the client chrome preferences.
+
+**Not carried over.** The icon-strip (collapsed) sidebar has no list section. Old snapshots' `jobs_collapsed` is ignored; `jobs_mode` is persisted.
