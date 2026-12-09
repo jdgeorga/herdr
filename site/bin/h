@@ -1,0 +1,336 @@
+#!/usr/bin/env bash
+# Small cross-login-node manager for Herdr sessions.
+
+set -euo pipefail
+
+state_root="${HERDR_H_STATE_ROOT:-$HOME/.config/herdr}"
+sessions_root="$state_root/sessions"
+current_host="$(hostname -s)"
+ssh_options=(-o BatchMode=yes -o ConnectTimeout=6)
+
+declare -A live_hosts=()
+declare -A live_counts=()
+declare -A live_variants=()
+unavailable_nodes=""
+
+usage() {
+  cat <<'EOF'
+Usage:
+  h                         List live and saved sessions
+  h ls                      Same as above
+  h live                    List only live sessions
+  h saved                   List only saved sessions
+  h health [--top [N]] [loginNN ...]
+                            Show summary or detailed process/cgroup health
+  h attach                  Attach to the one live session, wherever it is
+  h NAME                    Open NAME
+  h open [--force] NAME     Attach if live; restore locally if saved
+  h new NAME                Create and open a logical session
+  h move NAME               Gracefully stop elsewhere, then restore locally
+  h stop NAME               Gracefully save and stop
+  h verify NAME             Validate and summarize a saved snapshot
+  h where NAME              Show where a session is live
+EOF
+}
+
+die() {
+  printf 'h: %s\n' "$*" >&2
+  exit 1
+}
+
+valid_name() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
+    die "invalid session name: $1"
+}
+
+session_path() {
+  if [[ "$1" == "default" ]]; then
+    printf '%s/session.json\n' "$state_root"
+  else
+    printf '%s/%s/session.json\n' "$sessions_root" "$1"
+  fi
+}
+
+variant_for_name() {
+  local name="$1"
+  if [[ -n "${live_variants[$name]:-}" ]]; then
+    printf '%s\n' "${live_variants[$name]}"
+  else
+    printf '%s\n' slurm
+  fi
+}
+
+binary_for_variant() {
+  [[ "$1" != stock ]] || die 'stock Herdr is archived; migrate that session before opening it'
+  printf '%s\n' herdr
+}
+
+load_live() {
+  local output node name variant socket
+  live_hosts=()
+  live_counts=()
+  live_variants=()
+  unavailable_nodes=""
+
+  output="$(herdr ls 2>&1 || true)"
+  unavailable_nodes="$(sed -n 's/^Unavailable nodes: //p' <<<"$output")"
+
+  while read -r node name variant socket; do
+    [[ "$node" =~ ^login[0-9]+$ ]] || continue
+    if [[ -n "${live_hosts[$name]:-}" ]]; then
+      live_hosts[$name]="${live_hosts[$name]},$node"
+      live_counts[$name]=$(( ${live_counts[$name]} + 1 ))
+    else
+      live_hosts[$name]="$node"
+      live_counts[$name]=1
+      live_variants[$name]="$variant"
+    fi
+  done <<<"$output"
+}
+
+saved_names() {
+  local path
+  if [[ -f "$state_root/session.json" ]]; then
+    printf '%s\n' default
+  fi
+  for path in "$sessions_root"/*/session.json; do
+    [[ -f "$path" ]] || continue
+    basename "$(dirname "$path")"
+  done
+}
+
+list_sessions() {
+  local filter="${1:-all}"
+  local name path state host variant workspaces saved_at
+  local -A names=()
+  load_live
+
+  while read -r name; do
+    [[ -n "$name" ]] && names[$name]=1
+  done < <(saved_names)
+  for name in "${!live_hosts[@]}"; do
+    names[$name]=1
+  done
+
+  printf '%-24s %-9s %-17s %-7s %4s  %s\n' SESSION STATE HOST VARIANT WS SAVED
+  while read -r name; do
+    [[ -n "$name" ]] || continue
+    path="$(session_path "$name")"
+    host="${live_hosts[$name]:--}"
+    variant="$(variant_for_name "$name")"
+    if (( ${live_counts[$name]:-0} > 1 )); then
+      state=CONFLICT
+    elif (( ${live_counts[$name]:-0} == 1 )); then
+      state=LIVE
+    else
+      state=SAVED
+    fi
+
+    [[ "$filter" == live && "$state" == SAVED ]] && continue
+    [[ "$filter" == saved && ! -f "$path" ]] && continue
+
+    if [[ -f "$path" ]] && jq empty "$path" >/dev/null 2>&1; then
+      workspaces="$(jq -r '(.workspaces // []) | length' "$path")"
+      saved_at="$(date -d "@$(stat -c %Y "$path")" '+%Y-%m-%d %H:%M')"
+    elif [[ -f "$path" ]]; then
+      workspaces='!'
+      saved_at=INVALID
+    else
+      workspaces='-'
+      saved_at='-'
+    fi
+    printf '%-24s %-9s %-17s %-7s %4s  %s\n' \
+      "$name" "$state" "$host" "$variant" "$workspaces" "$saved_at"
+  done < <(printf '%s\n' "${!names[@]}" | sort)
+
+  if [[ -n "$unavailable_nodes" ]]; then
+    printf 'warning: unavailable nodes: %s\n' "$unavailable_nodes" >&2
+  fi
+}
+
+verify_session() {
+  local name="$1" path bytes workspaces saved_at
+  valid_name "$name"
+  path="$(session_path "$name")"
+  [[ -s "$path" ]] || die "no saved snapshot for $name"
+  jq empty "$path" || die "invalid JSON snapshot: $path"
+  bytes="$(stat -c %s "$path")"
+  workspaces="$(jq -r '(.workspaces // []) | length' "$path")"
+  saved_at="$(date -d "@$(stat -c %Y "$path")" '+%Y-%m-%d %H:%M:%S %Z')"
+  printf 'session=%s\npath=%s\nbytes=%s\nworkspaces=%s\nsaved=%s\n' \
+    "$name" "$path" "$bytes" "$workspaces" "$saved_at"
+}
+
+unavailable_contains() {
+  local wanted="$1" node
+  for node in $unavailable_nodes; do
+    [[ "$node" == "$wanted" ]] && return 0
+  done
+  return 1
+}
+
+inferred_node() {
+  if [[ "$1" =~ ^(slurm|herdr)-(login[0-9]+)$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[2]}"
+  fi
+  return 0
+}
+
+# Attach to the single live session, whichever node holds it. Never creates:
+# starting a server for a session that is live elsewhere is exactly how two
+# servers end up writing one session.json on shared home.
+attach_session() {
+  [[ $# -eq 0 ]] || die 'attach takes no arguments'
+  local name host binary routable=() unroutable=""
+  load_live
+
+  for name in "${!live_hosts[@]}"; do
+    if [[ "$name" == UNKNOWN ]]; then
+      unroutable="${live_hosts[$name]}"
+    else
+      routable+=("$name")
+    fi
+  done
+
+  if (( ${#routable[@]} > 1 )); then
+    {
+      printf 'h: more than one session is live; name the one you want:\n'
+      for name in "${routable[@]}"; do
+        printf '  h %s   (on %s)\n' "$name" "${live_hosts[$name]}"
+      done
+    } >&2
+    exit 1
+  fi
+
+  if (( ${#routable[@]} == 1 )); then
+    name="${routable[0]}"
+    if (( ${live_counts[$name]:-0} > 1 )); then
+      die "$name is live on multiple nodes: ${live_hosts[$name]}"
+    fi
+    host="${live_hosts[$name]}"
+    binary="$(binary_for_variant "$(variant_for_name "$name")")"
+    # Route from the state already loaded; open_session would re-run the
+    # SSH fan-out, and this is the reconnect path where latency is felt.
+    if [[ "$host" == "$current_host" ]]; then
+      exec env HERDR_SESSION="$name" "$binary"
+    fi
+    exec "$binary" --remote "$host" --session "$name"
+  fi
+
+  if [[ -n "$unroutable" ]]; then
+    die "a server is live on ${unroutable} but has not reported its session name; attach there directly: ssh ${unroutable%%,*} then herdr"
+  fi
+
+  die 'no live session to attach to; `h ls` lists saved snapshots, then `h <name>`'
+}
+
+open_session() {
+  local force=false name host variant binary path origin
+  if [[ "${1:-}" == --force ]]; then
+    force=true
+    shift
+  fi
+  [[ $# -eq 1 ]] || die 'open requires one session name'
+  name="$1"
+  valid_name "$name"
+  load_live
+
+  if (( ${live_counts[$name]:-0} > 1 )); then
+    die "$name is live on multiple nodes: ${live_hosts[$name]}"
+  fi
+
+  variant="$(variant_for_name "$name")"
+  binary="$(binary_for_variant "$variant")"
+  if (( ${live_counts[$name]:-0} == 1 )); then
+    host="${live_hosts[$name]}"
+    if [[ "$host" == "$current_host" ]]; then
+      exec env HERDR_SESSION="$name" "$binary"
+    else
+      exec "$binary" --remote "$host" --session "$name"
+    fi
+  fi
+
+  path="$(session_path "$name")"
+  [[ -s "$path" ]] || die "no live or saved session named $name"
+  jq empty "$path" >/dev/null || die "saved snapshot is invalid: $path"
+
+  origin="$(inferred_node "$name")"
+  if [[ "$force" != true && -n "$origin" ]] && unavailable_contains "$origin"; then
+    die "$origin is unreachable; refusing a possible duplicate. Use: h open --force $name"
+  fi
+
+  exec env HERDR_SESSION="$name" "$binary"
+}
+
+new_session() {
+  local name="$1" path
+  valid_name "$name"
+  load_live
+  path="$(session_path "$name")"
+  [[ ! -e "$path" ]] || die "$name already has a saved snapshot"
+  (( ${live_counts[$name]:-0} == 0 )) || die "$name is already live"
+  exec env HERDR_SESSION="$name" herdr
+}
+
+stop_session() {
+  local name="$1" host variant binary
+  valid_name "$name"
+  load_live
+  if (( ${live_counts[$name]:-0} > 1 )); then
+    die "$name is live on multiple nodes: ${live_hosts[$name]}"
+  fi
+  if (( ${live_counts[$name]:-0} == 0 )); then
+    printf '%s is already stopped\n' "$name"
+    verify_session "$name"
+    return
+  fi
+
+  host="${live_hosts[$name]}"
+  variant="$(variant_for_name "$name")"
+  binary="$(binary_for_variant "$variant")"
+  if [[ "$host" == "$current_host" ]]; then
+    env HERDR_SESSION="$name" "$binary" server stop
+  else
+    ssh "${ssh_options[@]}" "$host" "HERDR_SESSION=$name $binary server stop"
+  fi
+  verify_session "$name"
+}
+
+move_session() {
+  local name="$1"
+  valid_name "$name"
+  stop_session "$name"
+  open_session "$name"
+}
+
+where_session() {
+  local name="$1"
+  valid_name "$name"
+  load_live
+  if (( ${live_counts[$name]:-0} > 0 )); then
+    printf '%s\n' "${live_hosts[$name]}"
+  else
+    printf '%s\n' saved-only
+  fi
+}
+
+command="${1:-ls}"
+if (( $# > 0 )); then
+  shift
+fi
+
+case "$command" in
+  ls)      [[ $# -eq 0 ]] || die 'ls takes no arguments'; list_sessions all ;;
+  live)    [[ $# -eq 0 ]] || die 'live takes no arguments'; list_sessions live ;;
+  saved)   [[ $# -eq 0 ]] || die 'saved takes no arguments'; list_sessions saved ;;
+  health)  exec herdr health "$@" ;;
+  attach)  attach_session "$@" ;;
+  open)    open_session "$@" ;;
+  new)     [[ $# -eq 1 ]] || die 'new requires one session name'; new_session "$1" ;;
+  move)    [[ $# -eq 1 ]] || die 'move requires one session name'; move_session "$1" ;;
+  stop)    [[ $# -eq 1 ]] || die 'stop requires one session name'; stop_session "$1" ;;
+  verify)  [[ $# -eq 1 ]] || die 'verify requires one session name'; verify_session "$1" ;;
+  where)   [[ $# -eq 1 ]] || die 'where requires one session name'; where_session "$1" ;;
+  help|-h|--help) usage ;;
+  *)       [[ $# -eq 0 ]] || die "unknown command: $command"; open_session "$command" ;;
+esac

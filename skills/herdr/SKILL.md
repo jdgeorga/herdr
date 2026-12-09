@@ -104,6 +104,13 @@ Both installations must support machine API forwarding, and the remote server mu
 
 `herdr machine list` lists saved connection profiles, not a cross-machine pane inventory; add `--json` for scripts. Only add, remove, enable, or disable profiles when the user asks. Removing a profile disconnects the client but does not stop remote sessions. Interactive `machine add` discovers running remote sessions and may ask the user to pick one; non-interactive setup uses the remote default session unless `--remote-session` is explicitly supplied. Use `herdr machine status [<label-or-id>] --json` to diagnose a failing machine. `herdr machine reconnect` needs the user to complete SSH authentication in their terminal; do not run it for them. Setup asks before stopping an incompatible server and defaults to No; do not approve replacement without the user's consent. Experimental handoff is not part of `machine add`.
 
+## Worker models and reasoning levels
+
+Take the worker model and reasoning level from the user's request or the project's instructions;
+when neither names one, ask. Pass the model explicitly with `-c model=...` on
+every launch and resume, and verify the live agent setting. Keep the standard service tier
+unless the user explicitly requests otherwise.
+
 ## Start and coordinate an agent
 
 Default to a sibling pane in the current tab and the current working directory. Do not create a workspace, tab, worktree, or different cwd unless the user explicitly requests that topology or location.
