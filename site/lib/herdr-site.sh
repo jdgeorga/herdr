@@ -243,6 +243,55 @@ herdr_site_hosts() {
   mapfile -t HERDR_SITE_HOSTS < <(printf '%s\n' "${!HERDR_SITE_SEEN[@]}" | sort -V)
 }
 
+# Node-local runtime directory for the fork: sockets plus the session-name
+# record. Keyed by host because $HOME is shared across login nodes on this
+# cluster, so a socket under $HOME would collide between nodes. Both herdr-slurm
+# (which writes) and herdr-ls (which reads) must agree on this path.
+herdr_site_runtime_dir() {
+  local host="${1:-$(hostname -s)}"
+  printf '%s/herdr-slurm-%s-%s\n' "${TMPDIR:-/tmp}" "${USER:-$(id -un)}" "$host"
+}
+
+# Pid of this node's running fork server, or empty. Matched against the resolved
+# fork binary so a stray `herdr` client cannot be mistaken for the server.
+herdr_site_server_pid() {
+  pgrep -u "${USER:-$(id -un)}" -f -- "$HERDR_SITE_FORK_BIN server" 2>/dev/null | head -1
+}
+
+# Which session this node's server is running. Resolution order:
+#   1. the record herdr-slurm wrote beside the socket at launch
+#   2. the server process's own environment -- authoritative, because
+#      HERDR_SESSION is what decides the server's data directory
+#      (src/session.rs). This recovers servers started before the record
+#      existed, or started outside the wrapper.
+#   3. UNKNOWN
+# Never fall back to a guess such as "slurm-$host": a fabricated name sends a
+# remote attach at a session that may not exist, and reads as fact in `h ls`.
+# The server cannot simply be asked -- the `session` field of
+# `herdr status --json` is filled in from the *asking* client's environment
+# (src/cli/status.rs), so it echoes the caller rather than the server.
+herdr_site_local_session_name() {
+  local record name pid
+  record="$(herdr_site_runtime_dir)/session.name"
+  if [[ -r "$record" ]]; then
+    IFS= read -r name <"$record" || true
+    if [[ -n "$name" ]]; then
+      printf '%s\n' "$name"
+      return 0
+    fi
+  fi
+  pid="$(herdr_site_server_pid)"
+  if [[ -n "$pid" && -r "/proc/$pid/environ" ]]; then
+    name="$(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null \
+            | sed -n 's/^HERDR_SESSION=//p' | head -1)"
+    if [[ -n "$name" ]]; then
+      printf '%s\n' "$name"
+      return 0
+    fi
+  fi
+  printf 'UNKNOWN\n'
+}
+
 # Absolute path to a sibling wrapper. Used both for local dispatch and for the
 # remote half of a fan-out, which is why it must not go through ~/.local/bin:
 # the repo copy is the one guaranteed to match this script's own version.

@@ -9,13 +9,16 @@ _self="$(readlink -f -- "${BASH_SOURCE[0]}")"
 
 usage() {
   cat <<EOF
-Usage: herdr health [host ...]
-       herdr-slurm health [host ...]
+Usage: herdr health [--top [N]] [host ...]
+       herdr-slurm health [--top [N]] [host ...]
 
 Read-only, concurrent health check. With no host arguments, discovers nodes
 from saved herdr sessions and spinner records. Reports the user's cgroup memory
 and task usage, cumulative OOM kills, running herdr variants, repeated process
 groups, and user-owned Claude /tmp directories of at least 1 GiB.
+
+  --top [N]  Also show cgroup memory categories and the top processes by RSS
+             and thread count. N defaults to 8 and must be between 1 and 50.
 
 Exit status is nonzero only when one or more requested nodes are unavailable.
 
@@ -33,6 +36,10 @@ probe_variant() {
 probe_local() {
   local host uid mem max tasks tasks_max oom variants path bytes tmpdir
   local stock_pid slurm_pid
+  local anon=0 file=0 shmem=0 kernel=0 slab=0
+  local slab_reclaimable=0 slab_unreclaimable=0
+  local process_count=0 process_rss=0 process_threads=0
+  local key value pid rss nlwp age comm
   host="$(hostname -s)"
   uid="$(id -u)"
   mem="$(herdr_site_cgroup_read memory)"
@@ -53,6 +60,46 @@ probe_local() {
   [[ -n "$variants" ]] || variants="-"
   printf 'SUMMARY\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$host" "$mem" "$max" "$tasks" "$tasks_max" "$oom" "$variants"
+
+  if (( top_count > 0 )); then
+    if [[ "$HERDR_SITE_CGROUP_MODE" == v2 && -r "$HERDR_SITE_CGROUP_DIR/memory.stat" ]]; then
+      while read -r key value; do
+        case "$key" in
+          anon) anon="$value" ;;
+          file) file="$value" ;;
+          shmem) shmem="$value" ;;
+          kernel) kernel="$value" ;;
+          slab) slab="$value" ;;
+          slab_reclaimable) slab_reclaimable="$value" ;;
+          slab_unreclaimable) slab_unreclaimable="$value" ;;
+        esac
+      done <"$HERDR_SITE_CGROUP_DIR/memory.stat"
+    fi
+
+    read -r process_count process_rss process_threads < <(
+      ps -u "$uid" -o rss=,nlwp= 2>/dev/null | awk '
+        { count += 1; rss += $1; threads += $2 }
+        END { print count+0, rss+0, threads+0 }'
+    )
+    printf 'DETAIL\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$host" "$anon" "$file" "$shmem" "$kernel" "$slab" \
+      "$slab_reclaimable" "$slab_unreclaimable" "$process_rss" \
+      "$process_count" "$process_threads"
+
+    while read -r pid rss nlwp age comm; do
+      [[ -n "$pid" ]] || continue
+      printf 'TOPRSS\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$host" "$pid" "$rss" "$nlwp" "$age" "$comm"
+    done < <(ps -u "$uid" -o pid=,rss=,nlwp=,etimes=,comm= --sort=-rss \
+             2>/dev/null | head -n "$top_count")
+
+    while read -r pid rss nlwp age comm; do
+      [[ -n "$pid" ]] || continue
+      printf 'TOPTHREAD\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$host" "$pid" "$rss" "$nlwp" "$age" "$comm"
+    done < <(ps -u "$uid" -o pid=,rss=,nlwp=,etimes=,comm= --sort=-nlwp,-rss \
+             2>/dev/null | head -n "$top_count")
+  fi
 
   # Report suspicious repetition more broadly than reap acts on. Reap applies
   # its own stricter threshold and validation immediately before signalling.
@@ -83,9 +130,20 @@ probe_local() {
 }
 
 local_only=0
+top_count=0
+top_requested=0
 while (( $# > 0 )); do
   case "$1" in
     --local) local_only=1 ;;
+    --top)
+      top_requested=1
+      top_count=8
+      if (( $# > 1 )) && [[ "$2" =~ ^[0-9]+$ ]]; then
+        top_count="$2"
+        shift
+      fi
+      ;;
+    --top=*) top_requested=1; top_count="${1#--top=}" ;;
     --help|-h) usage; exit 0 ;;
     *)
       if herdr_site_is_login_host "$1"; then
@@ -101,6 +159,12 @@ while (( $# > 0 )); do
   shift
 done
 
+if (( top_requested )) && \
+   { ! [[ "$top_count" =~ ^[0-9]+$ ]] || (( top_count < 1 || top_count > 50 )); }; then
+  echo 'herdr health: --top count must be between 1 and 50' >&2
+  exit 2
+fi
+
 if (( local_only )); then
   probe_local
   exit 0
@@ -110,7 +174,11 @@ herdr_site_hosts
 result_dir="$(mktemp -d "${TMPDIR:-/tmp}/herdr-health.XXXXXXXX")"
 trap 'rm -rf "$result_dir"' EXIT
 
-herdr_site_fanout 20s "$result_dir" health
+if (( top_count > 0 )); then
+  herdr_site_fanout 20s "$result_dir" health --top "$top_count"
+else
+  herdr_site_fanout 20s "$result_dir" health
+fi
 
 printf '%-9s %13s %8s %9s %8s %8s %s\n' NODE MEMORY LIMIT TASKS TASKLIMIT OOMKILLS HERDR
 for host in "${HERDR_SITE_HOSTS[@]}"; do
@@ -127,6 +195,43 @@ for host in "${HERDR_SITE_HOSTS[@]}"; do
       "$(herdr_site_human_bytes "$max")" "$tasks" "$tasks_max" "$oom" "$variants"
   done <"$result_dir/$host.out"
 done
+
+if (( top_count > 0 )); then
+  echo
+  echo 'Detailed memory and process consumers:'
+  for host in "${HERDR_SITE_HOSTS[@]}"; do
+    [[ -r "$result_dir/$host.out" ]] || continue
+    detail="$(awk -F '\t' '$1 == "DETAIL" {print; exit}' "$result_dir/$host.out")"
+    [[ -n "$detail" ]] || continue
+    IFS=$'\t' read -r _ node anon file shmem kernel slab slab_reclaimable \
+      slab_unreclaimable process_rss process_count process_threads <<<"$detail"
+    printf '\n%s cgroup: anon=%s file=%s (shmem=%s)\n' \
+      "$node" "$(herdr_site_human_bytes "$anon")" \
+      "$(herdr_site_human_bytes "$file")" "$(herdr_site_human_bytes "$shmem")"
+    printf '%s kernel: total=%s slab=%s (reclaimable=%s unreclaimable=%s)\n' \
+      "$node" "$(herdr_site_human_bytes "$kernel")" \
+      "$(herdr_site_human_bytes "$slab")" \
+      "$(herdr_site_human_bytes "$slab_reclaimable")" \
+      "$(herdr_site_human_bytes "$slab_unreclaimable")"
+    printf '%s processes: count=%s RSS-sum=%s threads=%s\n' "$node" \
+      "$process_count" "$(herdr_site_human_bytes "$((process_rss * 1024))")" \
+      "$process_threads"
+
+    echo '  Top RSS:'
+    printf '  %8s %8s %7s %9s  %s\n' RSS PID THREADS AGE COMMAND
+    while IFS=$'\t' read -r _ _ pid rss nlwp age comm; do
+      printf '  %8s %8s %7s %8ss  %s\n' \
+        "$(herdr_site_human_bytes "$((rss * 1024))")" "$pid" "$nlwp" "$age" "$comm"
+    done < <(awk -F '\t' '$1 == "TOPRSS"' "$result_dir/$host.out")
+
+    echo '  Top threads:'
+    printf '  %8s %8s %7s %9s  %s\n' RSS PID THREADS AGE COMMAND
+    while IFS=$'\t' read -r _ _ pid rss nlwp age comm; do
+      printf '  %8s %8s %7s %8ss  %s\n' \
+        "$(herdr_site_human_bytes "$((rss * 1024))")" "$pid" "$nlwp" "$age" "$comm"
+    done < <(awk -F '\t' '$1 == "TOPTHREAD"' "$result_dir/$host.out")
+  done
+fi
 
 groups="$(awk -F '\t' '$1 == "GROUP"' "$result_dir"/*.out 2>/dev/null || true)"
 if [[ -n "$groups" ]]; then

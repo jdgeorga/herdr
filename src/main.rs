@@ -416,6 +416,13 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # a Herdr server restart. Requires official integrations that report session refs.
 # resume_agents_on_restore = true
 
+# Launch command substituted for an agent's own CLI when a restored pane is
+# resumed, keyed by strict canonical agent id. Only the command word is
+# replaced; the agent's own resume flags still follow it. Values may carry
+# arguments. Agents without an entry keep their built-in command.
+# [session.resume_commands]
+# claude = "clep"
+
 [remote]
 # Whether herdr manages the ssh config used for `herdr --remote`.
 # When true (default), herdr runs remote ssh through a generated config that

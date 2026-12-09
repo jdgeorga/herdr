@@ -57,6 +57,7 @@ links=(
   "site/bin/herdr-cleanup|$BIN_DIR/herdr-cleanup"
   "site/bin/herdr-reap|$BIN_DIR/herdr-reap"
   "site/bin/herdr-slurm-cleanup|$BIN_DIR/herdr-slurm-cleanup"
+  "site/bin/h|$BIN_DIR/h"
   "scripts/herdr-sync.sh|$BIN_DIR/herdr-sync"
   "site/config/scripts/herdr-jobs|$CONF_DIR/scripts/herdr-jobs"
   "scripts/herdr-jobs.py|$CONF_DIR/scripts/herdr-jobs.py"

@@ -1178,6 +1178,12 @@
           "type": "boolean",
           "default": "true",
           "description": "Resume supported AI-agent panes into their native conversation sessions when restoring a Herdr session."
+        },
+        {
+          "key": "session.resume_commands",
+          "type": "table of strings",
+          "default": "{}",
+          "description": "Launch command substituted for an agent's own CLI when a restored pane is resumed, keyed by strict canonical agent id. Only the command word is replaced; the agent's own resume flags still follow it. Values may carry arguments. Agents without an entry keep their built-in command."
         }
       ]
     },

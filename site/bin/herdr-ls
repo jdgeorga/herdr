@@ -41,7 +41,7 @@ probe_local() {
   host="$(hostname -s)"
   probe stock "herdr-$host" "$stock_wrapper" &
   stock_pid=$!
-  probe slurm "slurm-$host" "$slurm_wrapper" &
+  probe slurm "$(herdr_site_local_session_name)" "$slurm_wrapper" &
   slurm_pid=$!
   wait "$stock_pid"
   wait "$slurm_pid"

@@ -32,6 +32,7 @@ WRAPPERS = [
     "herdr-cleanup",
     "herdr-reap",
     "herdr-slurm-cleanup",
+    "h",
 ]
 
 # Everything install.sh is expected to link, relative to a fake $HOME.
@@ -52,6 +53,12 @@ LINK_DESTS = (
 def run_bash(script, env=None, cwd=None):
     """Run a bash snippet and return (returncode, stdout, stderr)."""
     full_env = dict(os.environ)
+    # herdr-slurm exports HERDR_SITE_* into every shell inside a herdr session,
+    # and resolution rule 1 honours the caller's environment. Left in place,
+    # ambient values beat every fixture here and `just test` fails only when run
+    # from inside a session. Tests that need one of these pass it via `env`.
+    for name in [n for n in full_env if n.startswith("HERDR_SITE_")]:
+        del full_env[name]
     # Keep the caller's real site.env out of every test.
     full_env["HERDR_SITE_ENV"] = "/nonexistent/site.env"
     if env:
@@ -143,6 +150,19 @@ class SiteResolutionTest(unittest.TestCase):
         self.assertEqual(values[0], "/from/env")
 
     def test_site_env_wins_over_the_probe(self):
+        env_file = self.write_site_env("HERDR_SITE_LOGIN_PREFIX=zzz\n")
+        values = source_and_print(
+            ["HERDR_SITE_LOGIN_PREFIX"], env={"HERDR_SITE_ENV": env_file}
+        )
+        self.assertEqual(values[0], "zzz")
+
+    def test_ambient_site_variables_do_not_leak_into_tests(self):
+        # herdr-slurm exports HERDR_SITE_* into every shell inside a session, so
+        # `just test` runs with them already set. Resolution rule 1 honours the
+        # caller's environment, so ambient values would silently beat every
+        # fixture in this class and the failures would look like product bugs.
+        os.environ["HERDR_SITE_LOGIN_PREFIX"] = "leaked"
+        self.addCleanup(os.environ.pop, "HERDR_SITE_LOGIN_PREFIX", None)
         env_file = self.write_site_env("HERDR_SITE_LOGIN_PREFIX=zzz\n")
         values = source_and_print(
             ["HERDR_SITE_LOGIN_PREFIX"], env={"HERDR_SITE_ENV": env_file}

@@ -1,4 +1,7 @@
-use std::{collections::BTreeSet, num::NonZeroUsize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroUsize,
+};
 
 use crossterm::event::KeyModifiers;
 use serde::{de, Deserialize, Deserializer, Serialize};
@@ -271,14 +274,53 @@ pub struct SessionConfig {
     /// Resume supported AI-agent panes into their native conversation sessions
     /// when restoring a Herdr session. Default: true.
     pub resume_agents_on_restore: bool,
+    /// Launch command substituted for an agent's own CLI when a restored pane
+    /// is resumed, keyed by strict canonical agent id. The entry replaces only
+    /// the command word; the agent's own resume flags still follow it. Values
+    /// may carry arguments. Agents without an entry keep the built-in command.
+    #[serde(deserialize_with = "deserialize_resume_commands")]
+    pub resume_commands: BTreeMap<String, String>,
 }
 
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
             resume_agents_on_restore: true,
+            resume_commands: BTreeMap::new(),
         }
     }
+}
+
+/// Split a configured `[session] resume_commands` value into shell words.
+///
+/// The resume command is typed into the pane shell, and each word is quoted
+/// independently at that call site. A bare word such as `clep` therefore stays
+/// unquoted, so a shell alias or function of that name still expands; a word
+/// carrying shell metacharacters is quoted and cannot inject anything.
+pub fn resume_command_words(command: &str) -> Vec<String> {
+    command.split_whitespace().map(str::to_string).collect()
+}
+
+fn deserialize_resume_commands<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let commands = BTreeMap::<String, String>::deserialize(deserializer)?;
+    for (id, command) in &commands {
+        if crate::detect::parse_canonical_agent_label(id).is_none() {
+            return Err(de::Error::custom(format!(
+                "unknown canonical agent id `{id}` in session resume_commands"
+            )));
+        }
+        if resume_command_words(command).is_empty() {
+            return Err(de::Error::custom(format!(
+                "empty resume command for agent `{id}` in session resume_commands"
+            )));
+        }
+    }
+    Ok(commands)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
@@ -1307,6 +1349,56 @@ resume_agents_on_restore = false
 "#;
         let config: Config = toml::from_str(toml).unwrap();
         assert!(!config.session.resume_agents_on_restore);
+    }
+
+    #[test]
+    fn session_resume_commands_parse_per_agent_overrides() {
+        assert!(Config::default().session.resume_commands.is_empty());
+
+        let toml = r#"
+[session.resume_commands]
+claude = "clep"
+codex = "codex-wrapper --yolo"
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(
+            config
+                .session
+                .resume_commands
+                .get("claude")
+                .map(String::as_str),
+            Some("clep")
+        );
+        assert_eq!(
+            resume_command_words(config.session.resume_commands.get("codex").unwrap()),
+            vec!["codex-wrapper".to_string(), "--yolo".to_string()]
+        );
+    }
+
+    #[test]
+    fn session_resume_commands_reject_unknown_agent_id() {
+        let toml = r#"
+[session.resume_commands]
+claude-code = "clep"
+"#;
+        let err = toml::from_str::<Config>(toml).unwrap_err().to_string();
+        assert!(
+            err.contains("unknown canonical agent id `claude-code`"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn session_resume_commands_reject_blank_command() {
+        let toml = r#"
+[session.resume_commands]
+claude = "   "
+"#;
+        let err = toml::from_str::<Config>(toml).unwrap_err().to_string();
+        assert!(
+            err.contains("empty resume command for agent `claude`"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]

@@ -217,7 +217,8 @@ impl App {
             return false;
         }
 
-        let Some(resume_command) = shell_command_from_argv(&plan.argv) else {
+        let resume_argv = self.state.agent_resume_argv(&plan.agent, &plan.argv);
+        let Some(resume_command) = shell_command_from_argv(&resume_argv) else {
             tracing::warn!(
                 pane = pane_id.raw(),
                 terminal = %terminal_id,

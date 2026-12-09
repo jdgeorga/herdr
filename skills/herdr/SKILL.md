@@ -89,8 +89,8 @@ Creation responses expose the IDs to use next. `workspace create` returns `.resu
 
 ## Worker models and reasoning levels
 
-Take the worker model and reasoning level from the project's instructions (ued:
-`ued/.claude/CLAUDE.md`, "Choosing a model"). Pass the model explicitly with `-c model=...` on
+Take the worker model and reasoning level from the user's request or the project's instructions;
+when neither names one, ask. Pass the model explicitly with `-c model=...` on
 every launch and resume, and verify the live agent setting. Keep the standard service tier
 unless the user explicitly requests otherwise.
 

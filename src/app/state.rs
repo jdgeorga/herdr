@@ -1702,11 +1702,34 @@ pub struct AppState {
     /// Terminal runtimes that should be shut down by the app/runtime layer
     /// after state has detached their terminal metadata.
     pub(crate) terminal_runtime_shutdowns: Vec<crate::terminal::TerminalId>,
+    /// `[session] resume_commands`: launch command substituted for an agent's
+    /// own CLI when a restored pane is resumed, keyed by canonical agent id.
+    pub agent_resume_commands: std::collections::BTreeMap<String, String>,
 }
 
 impl AppState {
     pub(crate) fn mark_session_dirty(&mut self) {
         self.session_dirty = true;
+    }
+
+    /// Argv for a pending agent resume, with the `[session] resume_commands`
+    /// entry for `agent` substituted for the plan's built-in command word.
+    ///
+    /// Only argv[0] is replaced, so the agent's own resume flags and the
+    /// session ref are preserved exactly as `crate::agent_resume::plan` built
+    /// them.
+    pub(crate) fn agent_resume_argv(&self, agent: &str, argv: &[String]) -> Vec<String> {
+        let Some(command) = self.agent_resume_commands.get(agent) else {
+            return argv.to_vec();
+        };
+        let words = crate::config::resume_command_words(command);
+        if words.is_empty() {
+            return argv.to_vec();
+        }
+        words
+            .into_iter()
+            .chain(argv.iter().skip(1).cloned())
+            .collect()
     }
 
     pub(crate) fn remove_alias_shadowed_by_new_pane(&mut self, pane_id: PaneId) {
@@ -2084,6 +2107,7 @@ impl AppState {
             host_mouse_pixels: None,
             session_dirty: false,
             terminal_runtime_shutdowns: Vec::new(),
+            agent_resume_commands: std::collections::BTreeMap::new(),
         }
     }
 
@@ -2436,6 +2460,62 @@ impl AppState {
 mod tests {
     use super::*;
     use crossterm::event::KeyEvent;
+
+    fn claude_resume_argv() -> Vec<String> {
+        vec![
+            "claude".to_string(),
+            "--resume".to_string(),
+            "abc-123".to_string(),
+        ]
+    }
+
+    #[test]
+    fn agent_resume_argv_passes_through_without_a_configured_override() {
+        let state = AppState::test_new();
+        assert_eq!(
+            state.agent_resume_argv("claude", &claude_resume_argv()),
+            claude_resume_argv()
+        );
+    }
+
+    #[test]
+    fn agent_resume_argv_replaces_only_the_command_word() {
+        let mut state = AppState::test_new();
+        state
+            .agent_resume_commands
+            .insert("claude".to_string(), "clep".to_string());
+
+        assert_eq!(
+            state.agent_resume_argv("claude", &claude_resume_argv()),
+            vec![
+                "clep".to_string(),
+                "--resume".to_string(),
+                "abc-123".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn agent_resume_argv_splits_a_multi_word_override_and_ignores_other_agents() {
+        let mut state = AppState::test_new();
+        state.agent_resume_commands.insert(
+            "claude".to_string(),
+            "claude-enterprise --dangerously-skip-permissions".to_string(),
+        );
+
+        assert_eq!(
+            state.agent_resume_argv("claude", &claude_resume_argv()),
+            vec![
+                "claude-enterprise".to_string(),
+                "--dangerously-skip-permissions".to_string(),
+                "--resume".to_string(),
+                "abc-123".to_string()
+            ]
+        );
+
+        let codex = vec!["codex".to_string(), "resume".to_string(), "x".to_string()];
+        assert_eq!(state.agent_resume_argv("codex", &codex), codex);
+    }
 
     #[test]
     fn agent_terminal_keeps_final_child_cursor_exposed() {

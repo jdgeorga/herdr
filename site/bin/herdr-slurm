@@ -90,6 +90,40 @@ fi
 
 export HERDR_CONFIG_PATH="${HERDR_CONFIG_PATH:-$HOME/.config/herdr-slurm/config.toml}"
 
+# The Rust CLI treats `--session NAME` and $HERDR_SESSION as opposites. The flag
+# sets an explicit-session mode that discards HERDR_SOCKET_PATH and resolves the
+# socket under the shared config directory instead; the environment form honours
+# the override (src/session.rs, src/server/socket_paths.rs). This wrapper's
+# sockets are deliberately node-local, and the remote attach bridge always sends
+# the flag form (src/remote/attach.rs), so a passed-through flag makes a remote
+# attach look for a socket that is not there. Translate it and drop it.
+_args=()
+_cli_session=""
+while (( $# > 0 )); do
+  case "$1" in
+    --session)
+      if (( $# < 2 )); then
+        echo "herdr-slurm: --session requires a session name" >&2
+        exit 2
+      fi
+      _cli_session="$2"
+      shift 2
+      ;;
+    --session=*)
+      _cli_session="${1#--session=}"
+      shift
+      ;;
+    *)
+      _args+=("$1")
+      shift
+      ;;
+  esac
+done
+set -- ${_args[@]+"${_args[@]}"}
+if [[ -n "$_cli_session" ]]; then
+  HERDR_SESSION="$_cli_session"
+fi
+
 # herdr keeps persistent session state under its config directory, independently
 # of HERDR_CONFIG_PATH and the socket overrides below.  Give each login node a
 # named session so concurrent stock/fork instances (or forks on two login nodes)
@@ -110,10 +144,21 @@ if [[ $# -eq 0 || ( $# -eq 1 && "$1" == "server" ) ]]; then
 fi
 
 # Per-node runtime state: keyed by host so two login nodes never share a socket.
-_rt="${TMPDIR:-/tmp}/herdr-slurm-${USER}-$this_host"
+_rt="$(herdr_site_runtime_dir "$this_host")"
 mkdir -p "$_rt"
 chmod 700 "$_rt"
 export HERDR_SOCKET_PATH="${HERDR_SOCKET_PATH:-$_rt/herdr.sock}"
 export HERDR_CLIENT_SOCKET_PATH="${HERDR_CLIENT_SOCKET_PATH:-$_rt/herdr-client.sock}"
+
+# Record which session this node's server runs, beside its socket. The server
+# cannot answer that itself: `herdr status --json` fills its `session` field
+# from the asking client's environment (src/cli/status.rs), so it echoes the
+# caller rather than the server. Claim the name only on a launch-shaped
+# invocation with no socket already present, so a transient subcommand run
+# under a different HERDR_SESSION cannot overwrite a live server's record.
+if [[ $# -eq 0 || ( $# -eq 1 && "$1" == "server" ) ]] \
+   && [[ ! -S "$HERDR_SOCKET_PATH" ]]; then
+  printf '%s\n' "$HERDR_SESSION" >"$_rt/session.name"
+fi
 
 exec "$FORK_BIN" "$@"

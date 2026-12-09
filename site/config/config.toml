@@ -32,6 +32,7 @@ agent_panel_sort = "spaces"
 #
 # The daemon reports tokens for every agent pane, so these default rows carry
 # the animation for codex and anything else that isn't overridden below.
+show_agent_labels_on_pane_borders = true
 [ui.sidebar.agents]
 rows = [
   [
@@ -153,3 +154,23 @@ label = "Tail log"
 command = ["tail", "-f", "--", "{log}"]
 target = "overlay"
 cwd = "{dir}"
+
+# Resume restored Claude Code panes with `clep`, not the built-in `claude`.
+#
+# `crate::agent_resume::plan` hardcodes `claude --resume <session-id>` for the
+# ("herdr:claude", "claude") source. This account's Claude Code sessions live
+# under CLAUDE_CONFIG_DIR=$HOME/.claude-enterprise, and plain `claude` reads
+# ~/.claude, so the saved session id is not found there and the restored pane
+# opens a fresh conversation instead of the persisted one.
+#
+# `clep` is the ~/.bashrc alias for `claude-enterprise --dangerously-skip-permissions`,
+# which sets that CLAUDE_CONFIG_DIR. An alias is enough because herdr types the
+# resume command into the pane's interactive shell rather than exec'ing an argv
+# (src/app/agent_resume.rs), and a bare word is left unquoted by shell_quote.
+#
+# Only the command word is replaced; `--resume <session-id>` still follows.
+[session.resume_commands]
+claude = "clep"
+
+[experimental]
+kitty_graphics = true
