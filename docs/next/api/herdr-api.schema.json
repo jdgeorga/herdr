@@ -2354,6 +2354,46 @@
           ],
           "type": "object"
         },
+        "ListSectionActionPrepareParams": {
+          "description": "Resolve and freeze a configured action against one row. The result carries\nan opaque token for `list_section.action.run` and the confirmation prompt,\nif the action has one.",
+          "properties": {
+            "action_id": {
+              "type": "string"
+            },
+            "row_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action_id",
+            "row_id"
+          ],
+          "type": "object"
+        },
+        "ListSectionActionRunParams": {
+          "description": "Run an action frozen by `list_section.action.prepare`.",
+          "properties": {
+            "token": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "token"
+          ],
+          "type": "object"
+        },
+        "ListSectionModeSetParams": {
+          "description": "Switch the list section's provider mode (one of `ui.sidebar.list.modes`).",
+          "properties": {
+            "mode": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode"
+          ],
+          "type": "object"
+        },
         "NotificationShowParams": {
           "properties": {
             "body": {
@@ -6305,6 +6345,54 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/PluginPaneCloseParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "list_section.mode.set",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/ListSectionModeSetParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "list_section.action.prepare",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/ListSectionActionPrepareParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "list_section.action.run",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/ListSectionActionRunParams"
             }
           },
           "required": [
@@ -10401,6 +10489,33 @@
                 "type",
                 "active",
                 "projection_revision"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A list-section action frozen by `list_section.action.prepare`.",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "token": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "list_section_action_prepared",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "token",
+                "label"
               ],
               "type": "object"
             },

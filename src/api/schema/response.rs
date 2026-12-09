@@ -277,6 +277,13 @@ pub enum ResponseResult {
         active: bool,
         projection_revision: u64,
     },
+    /// A list-section action frozen by `list_section.action.prepare`.
+    ListSectionActionPrepared {
+        token: String,
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+    },
     Ok {},
 }
 

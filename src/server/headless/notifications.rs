@@ -704,7 +704,33 @@ impl HeadlessServer {
 
                 true
             }
+            AppEvent::ListSectionPolled { .. } | AppEvent::ListActionFinished { .. } => {
+                let changed = self.app.handle_internal_event_with_render_impact(ev);
+                self.forward_list_notices();
+                changed
+            }
             _ => self.app.handle_internal_event_with_render_impact(ev),
+        }
+    }
+
+    /// Forwards queued list-section notices (provider `notify` entries and
+    /// action results) to attached client shells as custom notifications. The
+    /// client applies its own toast delivery policy and queue.
+    fn forward_list_notices(&mut self) {
+        for notice in self.app.take_list_notices() {
+            self.send_to_client_shells(ServerMessage::SemanticNotification(
+                protocol::SemanticNotification {
+                    kind: protocol::SemanticNotificationKind::Custom,
+                    title: notice.title,
+                    body: non_empty_body(&notice.body),
+                    sound: None,
+                    agent: None,
+                    workspace_id: None,
+                    tab_id: None,
+                    pane_id: None,
+                    position: None,
+                },
+            ));
         }
     }
 

@@ -71,6 +71,8 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
     );
 
     app.state.default_shell = crate::app::exiting_test_command().into();
+    // The fork's list section polls an external command; tests opt in.
+    app.state.sidebar_list.enabled = false;
     let dir = std::env::temp_dir().join(format!(
         "hh-{}-{}",
         std::process::id(),
@@ -925,6 +927,156 @@ fn terminal_client_endpoint_request_error_removes_client() {
         })
     );
     assert!(!server.clients.contains_key(&client_id));
+}
+
+fn list_section_payload(
+    rows: &[&str],
+    notify: &[(&str, &str)],
+) -> crate::list_section::protocol::ParsedPayload {
+    use crate::list_section::protocol::{
+        NotifyLevel, ParsedGroup, ParsedNotify, ParsedPayload, ParsedRow, RowStyle,
+    };
+    ParsedPayload {
+        title: Some("JOBS".into()),
+        summary: Some(format!("{}R", rows.len())),
+        groups: vec![ParsedGroup {
+            id: "running".into(),
+            label: "Running".into(),
+            rows: rows
+                .iter()
+                .map(|id| ParsedRow {
+                    id: (*id).into(),
+                    cells: vec![(*id).into(), "R".into(), "1:00".into()],
+                    style: RowStyle::Ok,
+                    vars: Default::default(),
+                    actions: vec!["cancel".into()],
+                })
+                .collect(),
+        }],
+        notify: notify
+            .iter()
+            .map(|(id, text)| ParsedNotify {
+                id: (*id).into(),
+                level: NotifyLevel::Ok,
+                text: (*text).into(),
+            })
+            .collect(),
+        diagnostics: Vec::new(),
+    }
+}
+
+/// Everything a client shell received since the last drain that concerns the
+/// list section: its projections and the custom notifications it raised.
+#[derive(Default)]
+struct ListSectionTraffic {
+    projections: Vec<crate::protocol::endpoint::EndpointListSection>,
+    custom_notifications: usize,
+}
+
+fn drain_list_section_traffic(receiver: &std::sync::mpsc::Receiver<Vec<u8>>) -> ListSectionTraffic {
+    let mut traffic = ListSectionTraffic::default();
+    while let Ok(bytes) = receiver.recv_timeout(Duration::from_millis(150)) {
+        match read_server_message(bytes) {
+            ServerMessage::EndpointControl { kind, data }
+                if kind == crate::protocol::endpoint::LIST_SECTION_KIND =>
+            {
+                traffic
+                    .projections
+                    .push(serde_json::from_str(&data).expect("list section projection"));
+            }
+            ServerMessage::SemanticNotification(notification) => {
+                assert_eq!(
+                    notification.kind,
+                    protocol::SemanticNotificationKind::Custom
+                );
+                assert!(notification.pane_id.is_none());
+                traffic.custom_notifications += 1;
+            }
+            _ => {}
+        }
+    }
+    traffic
+}
+
+#[tokio::test]
+async fn client_shell_receives_list_section_on_change_only_and_notices_as_custom_toasts() {
+    use crate::app::{ListPollIdentity, ListPollOutcome};
+
+    let mut server = test_headless_server();
+    server.app.state.sidebar_list.enabled = true;
+    server.app.state.sidebar_list.command = vec!["provider".into()];
+    let (writer, control_rx, _render_rx) = test_client_writer();
+    assert!(
+        server.handle_server_event(ServerEvent::ClientShellConnected {
+            surface_reuse: false,
+            surface_delta: false,
+            surface_scroll: false,
+            client_id: 78,
+            surface_cols: 80,
+            surface_rows: 23,
+            cell_width_px: 0,
+            cell_height_px: 0,
+            pixel_mouse: false,
+            direct_graphics: false,
+            endpoint_keybindings: false,
+            mouse_capture: false,
+            surface_active: false,
+            writer,
+        })
+    );
+    // Nothing has been polled yet: attach carries no list section.
+    assert!(drain_list_section_traffic(&control_rx)
+        .projections
+        .is_empty());
+
+    let identity = ListPollIdentity {
+        generation: server.app.list_poll_generation,
+    };
+    server.handle_internal_event_with_forwarding(AppEvent::ListSectionPolled {
+        identity,
+        outcome: ListPollOutcome::Success(list_section_payload(&["100", "101"], &[("n1", "done")])),
+    });
+    server.render_and_stream();
+    let first = drain_list_section_traffic(&control_rx);
+    assert_eq!(first.projections.len(), 1);
+    // The provider's `notify` entry became one Custom notification.
+    assert_eq!(first.custom_notifications, 1);
+    let first = first.projections.into_iter().next().unwrap();
+    let section = first.section.clone().expect("section present");
+    assert_eq!(section.groups[0].rows.len(), 2);
+    assert_eq!(section.groups[0].rows[0].id, "100");
+    assert_eq!(section.summary.as_deref(), Some("2R"));
+    assert!(!section.stale);
+    assert!(section.actions.iter().any(|action| action.id == "cancel"));
+
+    // An unchanged re-render sends nothing; a changed result sends again.
+    server.render_and_stream();
+    assert!(drain_list_section_traffic(&control_rx)
+        .projections
+        .is_empty());
+    server.handle_internal_event_with_forwarding(AppEvent::ListSectionPolled {
+        identity,
+        outcome: ListPollOutcome::Success(list_section_payload(&["100"], &[("n1", "done")])),
+    });
+    server.render_and_stream();
+    let second = drain_list_section_traffic(&control_rx);
+    assert_eq!(second.projections.len(), 1);
+    assert_eq!(
+        second.projections[0].section.as_ref().unwrap().groups[0]
+            .rows
+            .len(),
+        1
+    );
+    assert!(second.projections[0].revision >= first.revision);
+    // The repeated notify id is deduplicated.
+    assert_eq!(second.custom_notifications, 0);
+
+    // Disabling the section clears it on the client.
+    server.app.state.sidebar_list.enabled = false;
+    server.render_and_stream();
+    let cleared = drain_list_section_traffic(&control_rx);
+    assert_eq!(cleared.projections.len(), 1);
+    assert!(cleared.projections[0].section.is_none());
 }
 
 #[tokio::test]

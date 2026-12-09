@@ -31,12 +31,109 @@ pub const AGENT_VIEW_PROJECTION_CAPABILITY: &str = "agent_view_projection";
 pub const AGENT_VIEW_PROJECTION_KIND: &str = "endpoint.agent-view.v1";
 pub const AGENT_COMPLETIONS_CAPABILITY: &str = "agent_completions";
 pub const AGENT_COMPLETIONS_KIND: &str = "endpoint.agent-completions.v1";
+/// Companion projection for the server's polled list section (SLURM jobs in
+/// this fork). Optional: a client or server without it simply has no section.
+pub const LIST_SECTION_CAPABILITY: &str = "list_section";
+pub const LIST_SECTION_KIND: &str = "endpoint.list-section.v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointAgentCompletions {
     pub boot_id: String,
     pub revision: u64,
     pub completions: std::collections::BTreeMap<String, u64>,
+}
+
+/// Companion to a V1 snapshot carrying the polled list section. `section` is
+/// `None` when the endpoint's list section is disabled or was just disabled by
+/// a config reload. Fields added later must stay optional or defaulted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointListSection {
+    pub boot_id: String,
+    /// Monotonic replacement revision within one connection.
+    pub revision: u64,
+    #[serde(default)]
+    pub section: Option<ListSectionView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListSectionView {
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Collapsed-header summary line.
+    #[serde(default)]
+    pub summary: Option<String>,
+    pub mode: String,
+    #[serde(default)]
+    pub modes: Vec<String>,
+    /// Configured `ui.sidebar.list.collapsed`; a client preference overrides it.
+    #[serde(default)]
+    pub collapsed_default: bool,
+    #[serde(default)]
+    pub max_visible_rows: u16,
+    #[serde(default)]
+    pub columns: Vec<ListSectionColumn>,
+    /// Style name to `#rrggbb`.
+    #[serde(default)]
+    pub styles: std::collections::BTreeMap<String, String>,
+    /// The last poll failed; the rows shown are from an earlier success.
+    #[serde(default)]
+    pub stale: bool,
+    #[serde(default)]
+    pub last_success_label: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub groups: Vec<ListSectionGroup>,
+    /// Configured actions, in menu order. A row's `actions` selects among them.
+    #[serde(default)]
+    pub actions: Vec<ListSectionActionView>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListSectionAlign {
+    #[default]
+    Left,
+    Right,
+    /// A future alignment this client cannot place; rendered left.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListSectionColumn {
+    /// Fixed width in cells; `None` fills the remaining width.
+    #[serde(default)]
+    pub width: Option<u16>,
+    #[serde(default)]
+    pub align: ListSectionAlign,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListSectionGroup {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub rows: Vec<ListSectionRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListSectionRow {
+    pub id: String,
+    #[serde(default)]
+    pub cells: Vec<String>,
+    /// Style name resolved against `ListSectionView::styles`.
+    #[serde(default)]
+    pub style: String,
+    /// Ids of the configured actions this row authorizes.
+    #[serde(default)]
+    pub actions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListSectionActionView {
+    pub id: String,
+    pub label: String,
 }
 
 fn default_true() -> bool {
@@ -122,6 +219,13 @@ pub fn agent_completions_message(
     })
 }
 
+pub fn list_section_message(projection: &EndpointListSection) -> serde_json::Result<ServerMessage> {
+    Ok(ServerMessage::EndpointControl {
+        kind: LIST_SECTION_KIND.into(),
+        data: serde_json::to_string(projection)?,
+    })
+}
+
 pub fn agent_view_projection_message(
     boot_id: &str,
     revision: u64,
@@ -174,6 +278,7 @@ impl EndpointServerWelcome {
                 HEALTH_CHECK_CAPABILITY.into(),
                 AGENT_VIEW_PROJECTION_CAPABILITY.into(),
                 AGENT_COMPLETIONS_CAPABILITY.into(),
+                LIST_SECTION_CAPABILITY.into(),
             ],
             error: None,
         }
@@ -385,6 +490,7 @@ mod tests {
                 HEALTH_CHECK_CAPABILITY.to_string(),
                 AGENT_VIEW_PROJECTION_CAPABILITY.to_string(),
                 AGENT_COMPLETIONS_CAPABILITY.to_string(),
+                LIST_SECTION_CAPABILITY.to_string(),
             ]
         );
     }

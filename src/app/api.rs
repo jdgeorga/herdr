@@ -161,6 +161,16 @@ impl App {
             return Vec::new();
         }
 
+        if let AppEvent::ListSectionPolled { identity, outcome } = ev {
+            self.handle_list_section_polled(identity, outcome);
+            return Vec::new();
+        }
+
+        if let AppEvent::ListActionFinished { label, result } = ev {
+            self.handle_list_action_finished(label, result);
+            return Vec::new();
+        }
+
         if let AppEvent::PluginCommandFinished {
             log_id,
             finished_unix_ms,
@@ -1277,6 +1287,37 @@ impl App {
             }
             Method::PluginPaneClose(params) => {
                 return self.handle_plugin_pane_close(request.id, params);
+            }
+            Method::ListSectionModeSet(params) => {
+                return match self.set_list_mode(&params.mode) {
+                    Ok(()) => responses::encode_success(request.id, ResponseResult::Ok {}),
+                    Err(message) => {
+                        responses::encode_error(request.id, "list_mode_unavailable", &message)
+                    }
+                };
+            }
+            Method::ListSectionActionPrepare(params) => {
+                return match self.prepare_list_action(&params.row_id, &params.action_id) {
+                    Ok(prepared) => responses::encode_success(
+                        request.id,
+                        ResponseResult::ListSectionActionPrepared {
+                            token: prepared.token,
+                            label: prepared.label,
+                            prompt: prepared.prompt,
+                        },
+                    ),
+                    Err(message) => {
+                        responses::encode_error(request.id, "list_action_refused", &message)
+                    }
+                };
+            }
+            Method::ListSectionActionRun(params) => {
+                return match self.run_list_action(&params.token) {
+                    Ok(()) => responses::encode_success(request.id, ResponseResult::Ok {}),
+                    Err(message) => {
+                        responses::encode_error(request.id, "list_action_failed", &message)
+                    }
+                };
             }
             _ => {
                 return responses::encode_error(

@@ -162,6 +162,10 @@ impl App {
             include_git_refresh
                 .then(|| self.git_refresh_deadline())
                 .flatten(),
+            // Gated like git refresh: no attached app client, no polling.
+            include_git_refresh
+                .then(|| self.list_poll_deadline())
+                .flatten(),
             self.restored_worktree_validation_retry_at,
             self.next_auto_update_check,
             self.next_agent_manifest_update_check,

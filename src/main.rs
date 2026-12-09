@@ -30,6 +30,7 @@ mod integration;
 mod ipc;
 mod kitty_graphics;
 mod layout;
+mod list_section;
 mod logging;
 mod metadata_tokens;
 mod noninteractive_process;
@@ -365,6 +366,46 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # row_gap = 0
 # rows = [["state_icon", "workspace"], ["branch", "git_status"]]
 
+# Polled list section at the bottom of the sidebar (SLURM jobs on Perlmutter in
+# this fork). The server runs `command` every refresh_seconds while a client is
+# attached and renders the JSON rows it prints. `{mode}` in `command` is replaced
+# by the current entry of `modes`; the executable itself must be literal.
+# [ui.sidebar.list]
+# enabled = true
+# placement = "bottom"
+# collapsed = true
+# refresh_seconds = 10
+# timeout_seconds = 5          # must be below refresh_seconds
+# max_visible_rows = 12
+# command = ["/usr/bin/python3.11", "-I", "-S", "~/.config/herdr/scripts/herdr-jobs.py", "--mode", "{mode}"]
+# modes = ["live", "history"]
+# columns = [
+#   { width = "fill", align = "left" },
+#   { width = 3, align = "right" },
+#   { width = 7, align = "right" },
+# ]
+#
+# [ui.sidebar.list.styles]
+# ok = "#b8bb26"
+# fail = "#fb4934"
+# warn = "#fabd2f"
+# muted = "#928374"
+# normal = "#ebdbb2"
+#
+# [[ui.sidebar.list.actions]]
+# id = "cancel"
+# label = "Cancel job"
+# command = ["scancel", "--", "{id}"]
+# confirm = "Cancel job {id} ({cell0})?"
+# validate = { id = "^[0-9]+(_[0-9]+)?(\\+[0-9]+)?$" }
+#
+# [[ui.sidebar.list.actions]]
+# id = "tail"
+# label = "Tail log"
+# command = ["tail", "-f", "--", "{log}"]
+# target = "overlay"
+# cwd = "{dir}"
+
 # Background notification popup delivery
 [ui.toast]
 # off = disable pop-up notifications
@@ -400,6 +441,13 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # resume_agents_on_restore = true
 # Milliseconds between automatic agent restores; 0 starts them without spacing.
 # startup_per_agent_delay_ms = 100
+
+# Launch command substituted for an agent's own CLI when a restored pane is
+# resumed, keyed by strict canonical agent id. Only the command word is
+# replaced; the agent's own resume flags still follow it. Values may carry
+# arguments. Agents without an entry keep their built-in command.
+# [session.resume_commands]
+# claude = "clep"
 
 [remote]
 # Whether herdr manages the ssh config used for `herdr --remote`.

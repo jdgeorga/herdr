@@ -2007,6 +2007,24 @@ impl HeadlessServer {
                         return false;
                     }
                 };
+                let list_section_view = self.app.list_section_view();
+                let list_section_message = match list_section_view.as_ref() {
+                    Some(view) => match crate::protocol::endpoint::list_section_message(
+                        &crate::protocol::endpoint::EndpointListSection {
+                            boot_id: seed_snapshot.boot_id.clone(),
+                            revision: seed_snapshot.revision,
+                            section: Some(view.clone()),
+                        },
+                    ) {
+                        Ok(message) => Some(message),
+                        Err(err) => {
+                            warn!(client_id, err = %err, "failed to encode list section");
+                            return false;
+                        }
+                    },
+                    None => None,
+                };
+                connection.shell_list_section = list_section_view;
                 connection.shell_location = Some(location);
                 connection.shell_snapshot = Some(seed_snapshot);
                 connection.shell_agent_completions = Some(completion_projection);
@@ -2020,6 +2038,9 @@ impl HeadlessServer {
                 }
                 self.send_to_client(client_id, completion_message);
                 self.send_to_client(client_id, snapshot_message);
+                if let Some(message) = list_section_message {
+                    self.send_to_client(client_id, message);
+                }
                 if surface_active {
                     self.foreground_client_id = Some(client_id);
                 }
@@ -3330,6 +3351,9 @@ impl HeadlessServer {
 
         if self.git_refresh_scheduled() {
             self.app.start_git_status_refresh_if_due(now);
+            // List polling follows the same gate: no attached app client, no
+            // polling. The provider reconstructs anything missed on reattach.
+            self.app.start_list_poll_if_due(now);
         }
 
         if self

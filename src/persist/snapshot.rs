@@ -26,6 +26,13 @@ pub struct SessionSnapshot {
     pub sidebar_section_split: Option<f32>,
     #[serde(default)]
     pub collapsed_space_keys: std::collections::HashSet<String>,
+    /// List (Jobs) sidebar section mode (`live`/`history`, or whatever
+    /// `ui.sidebar.list.modes` configures). `None` on an older snapshot falls
+    /// back to the first configured mode. Older fork snapshots also carry a
+    /// `jobs_collapsed` key; it is ignored, since collapse state is now a
+    /// client preference.
+    #[serde(default)]
+    pub jobs_mode: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -195,6 +202,8 @@ struct RawSessionSnapshot {
     sidebar_section_split: Option<f32>,
     #[serde(default)]
     collapsed_space_keys: std::collections::HashSet<String>,
+    #[serde(default)]
+    jobs_mode: Option<String>,
 }
 
 fn migrate_snapshot(raw: RawSessionSnapshot) -> Result<SessionSnapshot, String> {
@@ -210,6 +219,7 @@ fn migrate_snapshot(raw: RawSessionSnapshot) -> Result<SessionSnapshot, String> 
         sidebar_width: raw.sidebar_width,
         sidebar_section_split: raw.sidebar_section_split,
         collapsed_space_keys: raw.collapsed_space_keys,
+        jobs_mode: raw.jobs_mode,
     })
 }
 
@@ -281,6 +291,7 @@ pub fn capture(
         sidebar_width: None,
         sidebar_section_split: None,
         collapsed_space_keys: std::collections::HashSet::new(),
+        jobs_mode: None,
     }
 }
 
@@ -405,6 +416,8 @@ pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
     use sha2::{Digest, Sha256};
 
     let mut value = serde_json::to_value(snapshot).ok()?;
+    // The list-section mode is not layout; toggling it must not orphan pane history.
+    value.as_object_mut()?.remove("jobs_mode");
     // Sets serialize as arrays; normalize their order as well as JSON object keys.
     let mut collapsed: Vec<_> = snapshot.collapsed_space_keys.iter().collect();
     collapsed.sort_unstable();
@@ -663,6 +676,7 @@ mod tests {
             sidebar_width: Some(26),
             sidebar_section_split: Some(0.5),
             collapsed_space_keys: std::collections::HashSet::new(),
+            jobs_mode: None,
         };
         let json = serde_json::to_string(&snap).unwrap();
         let restored = parse_snapshot(&json).unwrap();
@@ -752,6 +766,7 @@ mod tests {
             sidebar_width: Some(26),
             sidebar_section_split: Some(0.5),
             collapsed_space_keys: std::collections::HashSet::new(),
+            jobs_mode: None,
             version: SNAPSHOT_VERSION,
         };
 
@@ -1453,6 +1468,7 @@ mod tests {
             sidebar_width: Some(26),
             sidebar_section_split: Some(0.5),
             collapsed_space_keys: std::collections::HashSet::new(),
+            jobs_mode: None,
         };
 
         let json = serde_json::to_string(&snap).unwrap();

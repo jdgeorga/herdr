@@ -629,6 +629,7 @@ impl HeadlessServer {
                     .get(&client_id)
                     .and_then(|client| client.shell_location.clone());
                 let agent_view = self.app.state.agent_view_override.clone();
+                let list_section_view = self.app.list_section_view();
                 let Some(client) = self.clients.get_mut(&client_id) else {
                     continue;
                 };
@@ -728,6 +729,36 @@ impl HeadlessServer {
                     client.shell_snapshot = Some(candidate);
                     client.shell_agent_completions = Some(completions);
                     client.shell_agent_view = agent_view;
+                }
+                if client.shell_list_section != list_section_view {
+                    let projection = crate::protocol::endpoint::EndpointListSection {
+                        boot_id: self.client_shell_boot_id.clone(),
+                        revision: client.shell_projection_revision,
+                        section: list_section_view.clone(),
+                    };
+                    let framed = match crate::protocol::endpoint::list_section_message(&projection)
+                        .map_err(std::io::Error::other)
+                        .and_then(|message| {
+                            Self::frame_server_message(&message).map_err(std::io::Error::other)
+                        }) {
+                        Ok(framed) => framed,
+                        Err(err) => {
+                            warn!(client_id, err = %err, "failed to frame list section");
+                            broken_clients.push(client_id);
+                            continue;
+                        }
+                    };
+                    let Some(writer) = client.writer.as_ref() else {
+                        broken_clients.push(client_id);
+                        continue;
+                    };
+                    // Reliable control lane, not the coalescing state slot: a
+                    // list-only update must not replace a pending snapshot.
+                    if writer.control.send(framed).is_err() {
+                        broken_clients.push(client_id);
+                        continue;
+                    }
+                    client.shell_list_section = list_section_view;
                 }
                 shell_projection_revision = client.shell_projection_revision;
                 if !client.shell_surface_active {

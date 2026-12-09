@@ -788,12 +788,16 @@ mod tests {
     }
 
     fn test_app(config: &crate::config::Config) -> super::super::App {
-        super::super::App::new(
+        let mut app = super::super::App::new(
             config,
             crate::app::AppPolicy::TEST,
             None,
             tokio::sync::mpsc::unbounded_channel().1,
             crate::api::EventHub::default(),
-        )
+        );
+        // The fork's list section polls an external command; keep its
+        // deadline out of the git-refresh timing assertions.
+        app.state.sidebar_list.enabled = false;
+        app
     }
 }

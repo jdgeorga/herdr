@@ -69,13 +69,14 @@ impl HeadlessServer {
             }
         }
 
-        let snapshot = crate::persist::capture(
+        let mut snapshot = crate::persist::capture(
             &self.app.state.workspaces,
             &self.app.state.terminals,
             &self.app.terminal_runtimes,
             self.app.state.active,
             self.app.state.selected,
         );
+        snapshot.jobs_mode = Some(self.app.state.jobs.mode.clone());
 
         let mut handoff_entries = Vec::new();
         for (terminal_id, runtime) in self.app.terminal_runtimes.iter() {
@@ -225,6 +226,7 @@ impl HeadlessServer {
 
     pub(super) fn finish_live_handoff_shutdown(&mut self) {
         self.shutting_down = true;
+        self.app.shutdown_list_poll();
         self.app.state.should_quit = true;
         self.app.policy.persist_session = false;
         info!("live handoff completed; old server exiting");
@@ -313,6 +315,9 @@ impl HeadlessServer {
         };
         info!(%reason, "server shutdown initiated");
         self.shutting_down = true;
+        // The generic child tracker never kills children on exit, so an
+        // in-flight list-section poll needs its own explicit kill.
+        self.app.shutdown_list_poll();
 
         // Clear client-local host graphics, then send ServerShutdown to all connected clients.
         let shutdown_msg = ServerMessage::ServerShutdown {

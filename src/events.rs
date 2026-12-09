@@ -5,6 +5,7 @@
 
 use std::time::Instant;
 
+use crate::app::{ListPollIdentity, ListPollOutcome};
 use crate::detect::{Agent, AgentState, ProgramStatus};
 use crate::layout::PaneId;
 use crate::workspace::{GitStatusCacheEntry, WorkspaceGitStatus};
@@ -223,4 +224,17 @@ pub enum AppEvent {
     WorktreeRemoveFinished(Box<WorktreeRemoveResult>),
     /// Background worktree discovery completed for an API list/open request.
     WorktreeReadFinished(Box<WorktreeReadResult>),
+    /// A list-section provider poll completed. `identity` is what the poll
+    /// was fetching at launch, compared against the live generation at
+    /// completion so a result that no longer matches (mode toggled, or config
+    /// reloaded mid-flight) is discarded rather than applied.
+    ListSectionPolled {
+        identity: ListPollIdentity,
+        outcome: ListPollOutcome,
+    },
+    /// A list-section action's background command finished.
+    ListActionFinished {
+        label: String,
+        result: Result<(), String>,
+    },
 }

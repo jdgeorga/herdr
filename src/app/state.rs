@@ -784,6 +784,41 @@ impl Palette {
     }
 }
 
+/// Polled content for the list (Jobs) sidebar section. Owned by the server: it
+/// holds only what the provider reported plus poll health. Presentation state
+/// (collapsed, selection, scroll) belongs to the client, which receives this
+/// content through the list-section endpoint projection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobsSectionState {
+    pub title: Option<String>,
+    pub summary: Option<String>,
+    pub groups: Vec<crate::list_section::protocol::ParsedGroup>,
+    /// Current mode string (e.g. `live`/`history`), matched against
+    /// `ListSectionConfig::modes`.
+    pub mode: String,
+    /// Pre-formatted display string (e.g. "5m ago"), set when a poll lands so
+    /// rendering never does its own time math.
+    pub last_success_label: Option<String>,
+    pub is_stale: bool,
+    /// The most recent poll failure's description, cleared on the next
+    /// successful poll.
+    pub last_error: Option<String>,
+}
+
+impl Default for JobsSectionState {
+    fn default() -> Self {
+        Self {
+            title: None,
+            summary: None,
+            groups: Vec::new(),
+            mode: "live".to_string(),
+            last_success_label: None,
+            is_stale: false,
+            last_error: None,
+        }
+    }
+}
+
 /// Geometry for the server-rendered active-tab pane surface.
 pub struct ViewState {
     pub terminal_area: Rect,
@@ -937,6 +972,12 @@ pub struct AppState {
     pub agent_view_override: Option<crate::api::schema::AgentViewSetParams>,
     pub sidebar_agents: crate::config::AgentsSidebarConfig,
     pub sidebar_spaces: crate::config::SpacesSidebarConfig,
+    pub sidebar_list: crate::config::ListSectionConfig,
+    /// Polled list-section content. See [`JobsSectionState`].
+    pub jobs: JobsSectionState,
+    /// `notify[].id`s already forwarded, so a provider that keeps reporting
+    /// the same event on every poll does not notify again. Bounded.
+    pub list_notify_seen: crate::app::list_notify::BoundedIdSet,
     pub next_agent_state_change_seq: u64,
     pub confirm_close: bool,
     pub pane_borders: crate::config::PaneBordersConfig,
@@ -997,9 +1038,32 @@ pub struct AppState {
     /// Terminal runtimes that should be shut down by the app/runtime layer
     /// after state has detached their terminal metadata.
     pub(crate) terminal_runtime_shutdowns: Vec<crate::terminal::TerminalId>,
+    /// `[session] resume_commands`: launch command substituted for an agent's
+    /// own CLI when a restored pane is resumed, keyed by canonical agent id.
+    pub agent_resume_commands: std::collections::BTreeMap<String, String>,
 }
 
 impl AppState {
+    /// Argv for a pending agent resume, with the `[session] resume_commands`
+    /// entry for `agent` substituted for the plan's built-in command word.
+    ///
+    /// Only argv[0] is replaced, so the agent's own resume flags and the
+    /// session ref are preserved exactly as `crate::agent_resume::plan` built
+    /// them.
+    pub(crate) fn agent_resume_argv(&self, agent: &str, argv: &[String]) -> Vec<String> {
+        let Some(command) = self.agent_resume_commands.get(agent) else {
+            return argv.to_vec();
+        };
+        let words = crate::config::resume_command_words(command);
+        if words.is_empty() {
+            return argv.to_vec();
+        }
+        words
+            .into_iter()
+            .chain(argv.iter().skip(1).cloned())
+            .collect()
+    }
+
     pub(crate) fn mark_session_dirty(&mut self) {
         self.session_dirty = true;
     }
@@ -1179,6 +1243,15 @@ impl AppState {
             agent_view_override: None,
             sidebar_agents: crate::config::AgentsSidebarConfig::default(),
             sidebar_spaces: crate::config::SpacesSidebarConfig::default(),
+            // Disabled here (rather than the config default of `enabled: true`)
+            // so tests built on `test_new` do not schedule the list poller.
+            // Tests exercising the list section opt in explicitly.
+            sidebar_list: crate::config::ListSectionConfig {
+                enabled: false,
+                ..crate::config::ListSectionConfig::default()
+            },
+            jobs: JobsSectionState::default(),
+            list_notify_seen: crate::app::list_notify::BoundedIdSet::default(),
             next_agent_state_change_seq: 0,
             confirm_close: true,
             pane_borders: crate::config::PaneBordersConfig::Auto,
@@ -1229,6 +1302,7 @@ impl AppState {
             host_cell_size: crate::kitty_graphics::HostCellSize::default(),
             session_dirty: false,
             terminal_runtime_shutdowns: Vec::new(),
+            agent_resume_commands: std::collections::BTreeMap::new(),
         }
     }
 
@@ -1444,6 +1518,62 @@ mod tests {
             state.new_pane_size(crate::ui::NewPanePlacement::Alone),
             (41, 132)
         );
+    }
+
+    fn claude_resume_argv() -> Vec<String> {
+        vec![
+            "claude".to_string(),
+            "--resume".to_string(),
+            "abc-123".to_string(),
+        ]
+    }
+
+    #[test]
+    fn agent_resume_argv_passes_through_without_a_configured_override() {
+        let state = AppState::test_new();
+        assert_eq!(
+            state.agent_resume_argv("claude", &claude_resume_argv()),
+            claude_resume_argv()
+        );
+    }
+
+    #[test]
+    fn agent_resume_argv_replaces_only_the_command_word() {
+        let mut state = AppState::test_new();
+        state
+            .agent_resume_commands
+            .insert("claude".to_string(), "clep".to_string());
+
+        assert_eq!(
+            state.agent_resume_argv("claude", &claude_resume_argv()),
+            vec![
+                "clep".to_string(),
+                "--resume".to_string(),
+                "abc-123".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn agent_resume_argv_splits_a_multi_word_override_and_ignores_other_agents() {
+        let mut state = AppState::test_new();
+        state.agent_resume_commands.insert(
+            "claude".to_string(),
+            "claude-enterprise --dangerously-skip-permissions".to_string(),
+        );
+
+        assert_eq!(
+            state.agent_resume_argv("claude", &claude_resume_argv()),
+            vec![
+                "claude-enterprise".to_string(),
+                "--dangerously-skip-permissions".to_string(),
+                "--resume".to_string(),
+                "abc-123".to_string()
+            ]
+        );
+
+        let codex = vec!["codex".to_string(), "resume".to_string(), "x".to_string()];
+        assert_eq!(state.agent_resume_argv("codex", &codex), codex);
     }
 
     #[test]

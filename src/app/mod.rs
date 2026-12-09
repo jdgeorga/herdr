@@ -19,6 +19,9 @@ mod creation;
 mod custom_commands;
 mod git_refresh;
 mod ids;
+mod list_actions;
+mod list_notify;
+mod list_refresh;
 mod popup;
 mod runtime;
 mod session;
@@ -33,7 +36,7 @@ mod worktrees;
 use std::collections::HashMap;
 #[cfg(unix)]
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub(crate) const MIN_RENDER_INTERVAL: Duration = Duration::from_millis(16);
@@ -50,6 +53,7 @@ use tracing::info;
 use crate::config::Config;
 use crate::events::AppEvent;
 
+pub(crate) use list_refresh::{ListPollIdentity, ListPollOutcome};
 pub use state::{AppState, Mode, ToastKind, ViewState};
 
 pub(crate) fn load_plugin_manifest(
@@ -126,6 +130,32 @@ pub struct App {
         Vec<(String, crate::workspace::WorktreeSpaceMembership)>,
     pub(crate) restored_worktree_validation_retry_at: Option<Instant>,
     pub(crate) git_status_cache: HashMap<std::path::PathBuf, crate::workspace::GitStatusCacheEntry>,
+    /// Scheduling state for the list-section poller (`list_refresh.rs`).
+    /// Mirrors the git-refresh fields above, but the subprocess needs
+    /// timeout, process-group and output-cap handling git refresh has no
+    /// equivalent of.
+    pub(crate) last_list_poll: Instant,
+    pub(crate) last_list_poll_success: Option<Instant>,
+    pub(crate) list_poll_in_flight: bool,
+    pub(crate) list_poll_due_after_in_flight: bool,
+    /// Bumped on every mode or command change. Captured into
+    /// `ListPollIdentity` at launch and compared at completion, so a result
+    /// launched under mode A and delivered after A -> B -> A is discarded
+    /// rather than compared equal by value.
+    pub(crate) list_poll_generation: u64,
+    /// Shared with the poll worker thread: the in-flight poll's process-group
+    /// pid plus a shutdown-cancellation flag (see `list_refresh`).
+    pub(crate) list_poll_child: crate::app::list_refresh::ListPollChildSlot,
+    /// Bumped when a list action is prepared; keys the frozen action and
+    /// completion events.
+    pub(crate) next_list_action_generation: u64,
+    /// Actions resolved by `list_section.action.prepare` and awaiting
+    /// `list_section.action.run`. argv and cwd are frozen at prepare time.
+    pub(crate) list_pending_actions:
+        std::collections::BTreeMap<u64, crate::app::list_actions::PendingListAction>,
+    /// Notices produced by the list section (provider `notify` entries and
+    /// action results) waiting for the server to forward to attached clients.
+    pub(crate) list_notices: Vec<crate::app::list_notify::ListNotice>,
     pub(crate) pending_api_worktree_creates: HashMap<std::path::PathBuf, u64>,
     pub(crate) worktree_read_slots: std::sync::Arc<tokio::sync::Semaphore>,
     pub(crate) pending_api_worktree_removes: HashMap<String, u64>,
@@ -207,6 +237,27 @@ fn load_plugin_registry(
         .into_iter()
         .map(|plugin| (plugin.plugin_id.clone(), plugin))
         .collect()
+}
+
+/// The list-section mode a fresh (or reset) session starts in: the first
+/// entry of `ui.sidebar.list.modes`, or `"live"` if that list is empty.
+fn default_jobs_mode(config: &Config) -> String {
+    config
+        .ui
+        .sidebar
+        .list
+        .modes
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "live".to_string())
+}
+
+/// A persisted list-section mode is only honored if it is still one of the
+/// configured modes: config may have changed since the snapshot was written.
+fn resolve_persisted_jobs_mode(config: &Config, persisted: Option<String>) -> String {
+    persisted
+        .filter(|mode| config.ui.sidebar.list.modes.iter().any(|m| m == mode))
+        .unwrap_or_else(|| default_jobs_mode(config))
 }
 
 fn agent_panel_sort_from_config(
@@ -415,6 +466,7 @@ impl App {
         let mut restored_terminals = std::collections::HashMap::new();
         let mut restored_terminal_runtimes = crate::terminal::TerminalRuntimeRegistry::new();
         let snapshot = policy.restore_session.then(crate::persist::load).flatten();
+        let persisted_jobs_mode = snapshot.as_ref().and_then(|snap| snap.jobs_mode.clone());
         let mut plugin_installation_leases = crate::plugin_installations::Leases::new();
         let mut plugin_installation_cleanup_allowed = true;
         if policy.persist_plugin_registry {
@@ -546,6 +598,15 @@ impl App {
             agent_view_override: None,
             sidebar_agents: config.ui.sidebar.agents.clone(),
             sidebar_spaces: config.ui.sidebar.spaces.clone(),
+            // An invalid `ui.sidebar.list` subsection must not run just
+            // because it was reported as a diagnostic: `sanitized()` disables
+            // it. There is no previous config to fall back to at startup.
+            sidebar_list: config.ui.sidebar.list.sanitized(),
+            jobs: state::JobsSectionState {
+                mode: resolve_persisted_jobs_mode(config, persisted_jobs_mode),
+                ..state::JobsSectionState::default()
+            },
+            list_notify_seen: crate::app::list_notify::BoundedIdSet::default(),
             next_agent_state_change_seq: 0,
             confirm_close: config.ui.confirm_close,
             pane_borders: config.ui.pane_borders,
@@ -588,6 +649,7 @@ impl App {
             host_cell_size: crate::kitty_graphics::HostCellSize::default(),
             session_dirty: false,
             terminal_runtime_shutdowns: Vec::new(),
+            agent_resume_commands: config.session.resume_commands.clone(),
         };
 
         state.terminals = restored_terminals;
@@ -648,6 +710,23 @@ impl App {
             pending_restored_worktree_spaces: Vec::new(),
             restored_worktree_validation_retry_at: None,
             git_status_cache: HashMap::new(),
+            // Already due, so the first poll fires on the next scheduled-tasks
+            // tick rather than a full `refresh_seconds` after startup.
+            last_list_poll: Instant::now()
+                .checked_sub(Duration::from_secs(
+                    config.ui.sidebar.list.refresh_seconds.max(1),
+                ))
+                .unwrap_or_else(Instant::now),
+            last_list_poll_success: None,
+            list_poll_in_flight: false,
+            list_poll_due_after_in_flight: false,
+            list_poll_generation: 0,
+            list_poll_child: Arc::new(Mutex::new(
+                crate::app::list_refresh::ListPollShared::default(),
+            )),
+            next_list_action_generation: 1,
+            list_pending_actions: std::collections::BTreeMap::new(),
+            list_notices: Vec::new(),
             pending_api_worktree_creates: HashMap::new(),
             worktree_read_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(8)),
             pending_api_worktree_removes: HashMap::new(),
@@ -754,6 +833,7 @@ impl App {
         app.state.selected = snapshot
             .selected
             .min(app.state.workspaces.len().saturating_sub(1));
+        app.state.jobs.mode = resolve_persisted_jobs_mode(config, snapshot.jobs_mode.clone());
         app.state.mode = if app.state.active.is_some() {
             state::Mode::Terminal
         } else {
@@ -935,9 +1015,36 @@ impl App {
                     agent_panel_sort_from_config(config.ui.agent_panel_sort);
                 self.state.sidebar_agents = config.ui.sidebar.agents.clone();
                 self.state.sidebar_spaces = config.ui.sidebar.spaces.clone();
+                // Validate `ui.sidebar.list` before applying it; on violation
+                // retain the list config already live rather than adopt a
+                // broken one.
+                let list_diagnostics = config.ui.sidebar.list.diagnostics();
+                if list_diagnostics.is_empty() {
+                    self.state.sidebar_list = config.ui.sidebar.list.clone();
+                    if !self
+                        .state
+                        .sidebar_list
+                        .modes
+                        .contains(&self.state.jobs.mode)
+                    {
+                        self.state.jobs.mode = default_jobs_mode(config);
+                    }
+                    // The command (and thus any in-flight poll's meaning) may
+                    // have just changed; see `list_poll_generation`.
+                    self.list_poll_generation = self.list_poll_generation.wrapping_add(1);
+                    self.mark_list_poll_due(Instant::now());
+                } else {
+                    diagnostics.extend(list_diagnostics.into_iter().map(|diagnostic| {
+                        format!("{diagnostic}; keeping previous ui.sidebar.list settings")
+                    }));
+                }
                 self.state.sound = config.ui.sound.clone();
                 self.state.toast_config = config.ui.toast.clone();
             }
+        }
+
+        if !invalid_section("session") {
+            self.state.agent_resume_commands = config.session.resume_commands.clone();
         }
 
         if !invalid_section("session")
@@ -1092,6 +1199,8 @@ mod tests {
             crate::api::EventHub::default(),
         );
         app.state.default_shell = exiting_test_command().into();
+        // Keep the list poller out of scheduling tests built on this helper.
+        app.state.sidebar_list.enabled = false;
         app
     }
 
