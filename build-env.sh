@@ -13,12 +13,15 @@ export CARGO_HOME="$PSCRATCH/rust/cargo"
 export CARGO_TARGET_DIR="$PSCRATCH/rust/target"
 
 # build.rs shells out to `zig build` for the vendored libghostty-vt.
-# Requires >= 0.15.2 (vendor/libghostty-vt/build.zig.zon). No NERSC module exists.
-export ZIG="$PSCRATCH/tools/zig-0.15.2/zig"
-export ZIG_GLOBAL_CACHE_DIR="$PSCRATCH/tools/zig-cache"
-export ZIG_LOCAL_CACHE_DIR="$PSCRATCH/tools/zig-cache-local"
+# Requires >= 0.16.0 (vendor/libghostty-vt/build.zig.zon). No NERSC module exists.
+export ZIG="$PSCRATCH/tools/zig-0.16.0/zig"
+# zig >= 0.16 renames cache files with RENAME_NOREPLACE, which Lustre ($PSCRATCH)
+# rejects with EINVAL; set both cache vars to a node-local directory (e.g.
+# /tmp/herdr-zig-cache-$USER) before sourcing this file when building on Perlmutter.
+export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$PSCRATCH/tools/zig-cache}"
+export ZIG_LOCAL_CACHE_DIR="${ZIG_LOCAL_CACHE_DIR:-$PSCRATCH/tools/zig-cache-local}"
 
-export PATH="$CARGO_HOME/bin:$PSCRATCH/tools/zig-0.15.2:$PATH"
+export PATH="$CARGO_HOME/bin:$PSCRATCH/tools/zig-0.16.0:$PATH"
 
 mkdir -p "$RUSTUP_HOME" "$CARGO_HOME" "$CARGO_TARGET_DIR" \
          "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR"
